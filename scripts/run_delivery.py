@@ -6,6 +6,7 @@ healthy            the configuration of the repository
 wrong-route        a typo in the severity of the pager route: every alert fires, but nobody is woken up
 alertmanager-down  Alertmanager has stopped: no alert can report that, only the missing heartbeat does
 backlog            shipping has stopped, a paid order waits, and shipping comes back: the alert and its end
+queue-down         the same with the queue; the checkout is restarted too, and the message is sent a second time
 
 Writes reports/delivery/<variant>/delivery.json. tests/stack/test_delivery.py holds the expected messages.
 """
@@ -26,11 +27,13 @@ from telemetrycheck.contract import Contract
 CONFIG = ROOT / "alertmanager" / "alertmanager.yaml"
 WRONG_ROUTE, DOWN = "wrong-route", "alertmanager-down"
 VARIANTS = (HEALTHY, WRONG_ROUTE, DOWN)
-BACKLOG = "backlog"
+BACKLOG, QUEUE_DOWN = "backlog", "queue-down"
+# The service that stops in each incident
+INCIDENTS = {BACKLOG: "shipping", QUEUE_DOWN: "queue"}
 # Two heartbeats take at most 40 s: each comes after 15 s, at the next multiple of the 5 s interval
 SILENCE_SECONDS = 45
-# The longest way of a message: 30 s until the alert fires or 60 s until Alertmanager sends changes, and some reserve
-MESSAGE_SECONDS = 100
+# The longest way of a message: the end of an alert, which Alertmanager sends once per minute. Two minutes and a reserve
+MESSAGE_SECONDS = 150
 
 
 def write_config(variant: str) -> str:
@@ -82,25 +85,39 @@ def states(message: dict[str, Any]) -> list[tuple[str, str]]:
     return [(alert["labels"]["alertname"], alert["status"]) for alert in message["alerts"]]
 
 
-def run_backlog(contract: Contract) -> str:
-    """One paid order while shipping is down, until the tickets have both messages: the alert, and that it is over."""
+def run_incident(variant: str, contract: Contract) -> str:
+    """One paid order while a service is down, until the tickets have both messages: the alert, and that it is over."""
     started = time.monotonic()
     paid = next(journey for journey in contract.journeys if journey.name == "paid order")
-    with Stack(f"delivery/{BACKLOG}", {"ALERTMANAGER_CONFIG": write_config(BACKLOG)}, profile="delivery") as stack:
+    with Stack(f"delivery/{variant}", {"ALERTMANAGER_CONFIG": write_config(variant)}, profile="delivery") as stack:
         receiver = stack.url("notifications", 8080)
-        stack.compose("stop", "shipping")
+        stack.compose("stop", INCIDENTS[variant])
         order = run_journey(stack.url("checkout", 8080), paid)
         ordered = time.monotonic()
         wait_for_ticket(receiver, "ShippingBacklog", "firing")
-        stack.compose("start", "shipping")
+        if variant == QUEUE_DOWN:
+            stack.compose("restart", "--timeout", "20", "checkout")
+        stack.compose("start", INCIDENTS[variant])
         waited = time.monotonic() - ordered
         wait_for_ticket(receiver, "ShippingBacklog", "resolved")
-        # The services send the last spans when they stop
-        stack.compose("stop", "--timeout", "20", "checkout", "payments", "shipping")
+        if variant == QUEUE_DOWN:
+            send_again(stack)
+        # In the direction of the data. Shipping empties the queue first, and all send their last telemetry
+        stack.compose("stop", "--timeout", "20", "checkout", "payments")
+        stack.compose("stop", "--timeout", "20", "shipping")
         stack.compose("stop", "--timeout", "20", "collector")
         result = {"order": asdict(order), "waited_seconds": waited, "messages": messages(receiver)}
         (stack.out / "delivery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    return describe(BACKLOG, started, result["messages"])
+    return describe(variant, started, result["messages"])
+
+
+def send_again(stack: Stack) -> None:
+    """The message of the shipped order once more, as after a crash of the checkout between sending and noting it."""
+    valkey = ("exec", "-T", "queue", "valkey-cli", "--raw")
+    shipped = stack.compose(*valkey, "KEYS", "shipped:*").split()
+    if len(shipped) != 1:
+        raise RuntimeError(f"Expected one shipped order, found {shipped}")
+    stack.compose(*valkey, "XADD", "paid-orders", "*", "order_id", shipped[0].removeprefix("shipped:"))
 
 
 def describe(variant: str, started: float, received: list[dict[str, Any]]) -> str:
@@ -131,9 +148,10 @@ def run_variant(variant: str, contract: Contract) -> str:
 def main() -> int:
     contract = Contract.load(ROOT / "contracts/checkout.toml")
     build_services()
-    with ThreadPoolExecutor(max_workers=len(VARIANTS) + 1) as pool:
+    with ThreadPoolExecutor(max_workers=len(VARIANTS) + len(INCIDENTS)) as pool:
         runs = [pool.submit(run_variant, name, contract) for name in VARIANTS]
-        for done in [*runs, pool.submit(run_backlog, contract)]:
+        runs += [pool.submit(run_incident, name, contract) for name in INCIDENTS]
+        for done in runs:
             print(done.result(), flush=True)
     return 0
 

@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-728; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-729; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -35,8 +35,9 @@ the same ids.
 | TC-724 | The heartbeat stops when Alertmanager is down | High |
 | TC-725 | Prometheus shows the same alerts in every variant | Medium |
 | TC-726 | A message says what happened without customer data | Medium |
-| TC-727 | A stopped shipping service is noticed although customers are happy | High |
+| TC-727 | An incident behind the checkout is noticed although customers are happy | High |
 | TC-728 | An order keeps its trace while it waits | High |
+| TC-729 | A queue outage loses no order and ships none twice | High |
 
 ### TC-701 Healthy services meet the contract
 
@@ -210,11 +211,13 @@ the same ids.
 |---|---|---|
 | 1 | Read the alerts in the messages of `healthy` | Each has a summary; no card number, email address or token |
 
-### TC-727 A stopped shipping service is noticed although customers are happy
+### TC-727 An incident behind the checkout is noticed although customers are happy
+
+For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | Read `order` in `reports/delivery/backlog/delivery.json` | HTTP 201 |
+| 1 | Read `order` in `reports/delivery/<incident>/delivery.json` | HTTP 201 |
 | 2 | Read the messages to `tickets` | `ShippingBacklog` with the status `firing`, later with `resolved`, nothing else |
 
 ### TC-728 An order keeps its trace while it waits
@@ -222,4 +225,12 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Read `waited_seconds` in the same file | More than 30 |
-| 2 | Search `reports/delivery/backlog/telemetry.jsonl` for the trace id of the order | It contains `process paid-orders` from the service `shipping` |
+| 2 | Search `reports/delivery/<incident>/telemetry.jsonl` for the trace id of the order | It contains `process paid-orders` from the service `shipping` |
+
+### TC-729 A queue outage loses no order and ships none twice
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Count the spans `send paid-orders` in `reports/delivery/queue-down/telemetry.jsonl` | One without an error, at least one with an error |
+| 2 | Read the last value of `shop.shipments` | 1 |
+| 3 | Read the logs of `shipping` | "order shipped", then "order was already shipped" |

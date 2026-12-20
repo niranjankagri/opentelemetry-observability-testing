@@ -24,7 +24,7 @@ gate must block each one, for exactly its own reason:
 |---|---|---|
 | `healthy` | nothing | none: the gate passes |
 | `lost-context` | the payments service ignores the caller's trace (`OTEL_PROPAGATORS` without `tracecontext`) | `span-missing`, `stray-trace`, `log-missing` |
-| `lost-queue-context` | the checkout does not put the trace into the message for shipping | `span-missing`, `stray-trace`, `log-missing` |
+| `lost-queue-context` | the checkout saves and sends the message for shipping without the trace | `span-missing`, `stray-trace`, `log-missing` |
 | `missing-metric` | orders with a failed payment are not counted | `metric-total` |
 | `swallowed-error` | the failed payment step is not marked as an error | `span-status`, `span-attribute` |
 | `leaked-data` | email address and card number in a log record | `sensitive-data` |
@@ -76,7 +76,7 @@ A paid order goes to the shipping service through a queue. If shipping stops, ev
 "paid", and no error appears anywhere. The `backlog` run of the same script shows what happens:
 
 1. Shipping is stopped, one order is paid (HTTP 201) and waits.
-2. The checkout reports the queue length, because a service that is down cannot report anything. After 30 seconds
+2. The checkout reports the waiting orders, because a service that is down cannot report anything. After 30 seconds
    `ShippingBacklog` fires and becomes a ticket.
 3. Shipping starts again and takes the order. The tickets get a second message: the alert is over.
 4. The shipment is in the **same trace** as the order, although the message waited for more than half a minute.
@@ -84,6 +84,19 @@ A paid order goes to the shipping service through a queue. If shipping stops, ev
 ![A paid order that continues through the queue in the shipping service](docs/images/jaeger-queue-trace.png)
 
 *A paid order in Jaeger: the payment first, then the message to the queue and the work of the shipping service.*
+
+### The queue itself is down
+
+Payment is done, but the message for shipping cannot be sent. The checkout therefore saves the order and the message
+**in one database transaction** (outbox pattern), and a relay in the background sends the message later. The `queue-down`
+run makes it hard on purpose:
+
+1. The queue is stopped, and one order is paid (HTTP 201). Every attempt to send the message fails.
+2. `ShippingBacklog` fires here too, because the saved message counts as waiting.
+3. The checkout is **restarted** before the queue comes back. The message is still there and is sent, in the same trace.
+4. The message is sent **a second time**, as after a crash between sending and noting it. Shipping recognises the order.
+
+The result: one order, one shipment.
 
 ## Does the dashboard tell the truth?
 
@@ -199,8 +212,12 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   in the pipeline, not there.
 - The backends are only checked for the healthy run and only for "is it there".
 - The receivers are stand-ins: that the real pager service calls the right person is not tested.
-- If the queue refuses a message, the order is paid but never shipped. Only the failed span shows it. A real shop would
-  store the message together with the order and send it later (outbox pattern).
+- The outbox starts after the payment. If the checkout crashes between the answer of payments and saving the order, the
+  customer has paid and no order exists. A real shop would save the order before the payment.
+- Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
+- If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue
+  is back, only the orders in its outbox count as waiting.
+- The outbox is a SQLite file inside the container: it survives a restart, but not a new container.
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
 - A failure in the first second after a start, before the zeros were exported, can still be missed by an alert

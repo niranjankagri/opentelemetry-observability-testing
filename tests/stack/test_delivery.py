@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from run_delivery import BACKLOG, DOWN, VARIANTS, WRONG_ROUTE
+from run_delivery import DOWN, INCIDENTS, QUEUE_DOWN, VARIANTS, WRONG_ROUTE
 from run_stack import HEALTHY, ROOT
+from telemetrycheck.model import Snapshot
 from telemetrycheck.otlp import read_snapshot
 from telemetrycheck.sensitive import DETECTORS
 
@@ -76,25 +77,40 @@ def test_tc726_a_message_says_what_happened_without_customer_data() -> None:
             assert not [name for name, found in DETECTORS.items() if found(json.dumps(alert))]
 
 
-def test_tc727_a_stopped_shipping_service_is_noticed_although_customers_are_happy() -> None:
+@pytest.mark.parametrize("incident", INCIDENTS)
+def test_tc727_an_incident_behind_the_checkout_is_noticed_although_customers_are_happy(incident: str) -> None:
     """The order was paid and answered as usual. Only the waiting order raises a ticket, and later its end."""
-    assert result(BACKLOG)["order"]["status"] == 201
+    assert result(incident)["order"]["status"] == 201
     tickets = [
         (alert["labels"]["alertname"], alert["status"])
-        for message in result(BACKLOG)["messages"]
+        for message in result(incident)["messages"]
         if message["receiver"] == "tickets"
         for alert in message["alerts"]
     ]
     assert tickets == [("ShippingBacklog", "firing"), ("ShippingBacklog", "resolved")]
 
 
-def test_tc728_an_order_keeps_its_trace_while_it_waits() -> None:
-    """The message carries the trace, so it survives the time without a shipping service."""
-    run = result(BACKLOG)
+@pytest.mark.parametrize("incident", INCIDENTS)
+def test_tc728_an_order_keeps_its_trace_while_it_waits(incident: str) -> None:
+    """The trace is saved with the order and travels in the message, so it survives both incidents."""
+    run = result(incident)
     # The alert needs 30 s, so the order has waited at least that long
     assert run["waited_seconds"] > 30
-    spans = read_snapshot(REPORTS / BACKLOG / "telemetry.jsonl").spans
-    trace = [span for span in spans if span.trace_id == run["order"]["trace_id"]]
-    sent = next(span for span in trace if span.name == "send paid-orders")
+    trace = [span for span in snapshot(incident).spans if span.trace_id == run["order"]["trace_id"]]
+    (sent,) = [span for span in trace if span.name == "send paid-orders" and span.status != "ERROR"]
     processed = [span for span in trace if span.service == "shipping"]
     assert [(span.name, span.parent_id) for span in processed] == [("process paid-orders", sent.span_id)]
+
+
+def test_tc729_a_queue_outage_loses_no_order_and_ships_none_twice() -> None:
+    """The queue was down, the checkout was restarted, and the message came twice."""
+    captured = snapshot(QUEUE_DOWN)
+    attempts = [span.status for span in captured.spans if span.name == "send paid-orders"]
+    assert "ERROR" in attempts and attempts.count("UNSET") == 1
+    assert sum(point.value for point in captured.metrics if point.name == "shop.shipments") == 1
+    logs = [record.body for record in captured.logs if record.service == "shipping"]
+    assert logs == ["order shipped", "order was already shipped"]
+
+
+def snapshot(incident: str) -> Snapshot:
+    return read_snapshot(REPORTS / incident / "telemetry.jsonl")
