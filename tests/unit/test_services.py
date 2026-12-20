@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import OperationalError
@@ -28,6 +29,7 @@ import run_stack
 from shop import checkout, defects, payments, recovery, shipping
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
+from shop.payment_store import PaymentStore
 from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
@@ -443,11 +445,11 @@ def test_health_checks_leave_no_telemetry(app: Flask, recorder: Recorder) -> Non
     ],
 )
 def test_payment_outcomes(
-    monkeypatch: pytest.MonkeyPatch, card: str, status: int, outcome: str, span_status: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, card: str, status: int, outcome: str, span_status: str
 ) -> None:
     monkeypatch.setenv("SLOW_PAYMENT_SECONDS", "0")
     recorder = Recorder.create("payments")
-    client = payments.create_app(recorder.telemetry).test_client()
+    client = payments.create_app(recorder.telemetry, PaymentStore(tmp_path / "payments.db")).test_client()
 
     assert client.get("/health").status_code == 200
     response = client.post("/payments", json={"order_id": "o1", "amount_cents": 1250, "card": card})
@@ -513,10 +515,10 @@ def test_a_cancellation_is_repeated_also_after_a_restart(
 
 @pytest.mark.parametrize("moment", ["before", "during", "after"])
 def test_a_cancelled_payment_costs_nothing_whenever_the_request_comes(
-    monkeypatch: pytest.MonkeyPatch, moment: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, moment: str
 ) -> None:
     recorder = Recorder.create("payments")
-    client = payments.create_app(recorder.telemetry).test_client()
+    client = payments.create_app(recorder.telemetry, PaymentStore(tmp_path / "payments.db")).test_client()
 
     def cancel(*_: object) -> None:
         """Twice, because the checkout repeats it when it gets no answer."""
@@ -533,6 +535,43 @@ def test_a_cancelled_payment_costs_nothing_whenever_the_request_comes(
     charged = recorder.counter("shop.payments")["authorized"]
     assert (response.status_code, charged) == ((409, 0) if moment == "before" else (200, 1))
     assert recorder.values("shop.refunds") == [charged]
+
+
+@pytest.mark.parametrize(
+    ("saved", "refunds", "outcome"),
+    # A payment that was interrupted before the card was charged needs no refund
+    [("authorized", 1, "authorized"), ("processing", 0, "unavailable")],
+)
+def test_payments_does_not_forget_a_charge_when_it_restarts(
+    tmp_path: Path, saved: str, refunds: int, outcome: str
+) -> None:
+    """Found by the pipeline: the restarted service confirmed the cancellation and refunded nothing."""
+    before = PaymentStore(tmp_path / "payments.db")
+    assert before.start("o1")
+    if saved != "processing":
+        before.finish("o1", saved)
+
+    recorder = Recorder.create("payments")
+    client = payments.create_app(recorder.telemetry, PaymentStore(before.path)).test_client()
+    assert client.get("/payments/o1").get_json() == {"outcome": outcome}
+    assert client.delete("/payments/o1").status_code == 200
+    assert recorder.values("shop.refunds") == [refunds]
+
+
+def test_an_order_is_charged_once(tmp_path: Path) -> None:
+    client = payments.create_app(
+        Recorder.create("payments").telemetry, PaymentStore(tmp_path / "payments.db")
+    ).test_client()
+    body = {"order_id": "o1", "amount_cents": 1250, "card": ORDER["card"]}
+    assert [client.post("/payments", json=body).status_code for _ in range(2)] == [200, 409]
+
+
+def test_two_simultaneous_cancellations_refund_once(tmp_path: Path) -> None:
+    store = PaymentStore(tmp_path / "payments.db")
+    store.start("o1")
+    store.finish("o1", "authorized")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(store.cancel, ["o1"] * 40)) == 1
 
 
 def test_test_cards_have_a_valid_check_digit() -> None:

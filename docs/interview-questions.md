@@ -176,8 +176,8 @@ payments refunds it if the card was charged. The cancellation is saved first and
 
 ### 33. What makes a request safe to repeat?
 
-The second one must change nothing. Payments remembers which orders were cancelled and refunds only the first time. It
-also refuses a payment that arrives after its cancellation.
+The second one must change nothing. Payments saves which orders were cancelled and refunds only the first time. It must
+not forget that in a restart: then it would confirm a cancellation and refund nothing. It also refuses a payment that arrives after its cancellation.
 
 ### 34. How do you test that repeated requests do no harm?
 

@@ -36,6 +36,7 @@ services:
     command: ["gunicorn", "shop.payments:create_app()"]
     environment:
       <<: *telemetry
+      PAYMENT_STORE_PATH: /tmp/payments.db
       SLOW_PAYMENT_SECONDS: ${SLOW_PAYMENT_SECONDS:-3}
       OTEL_PROPAGATORS: ${PAYMENTS_PROPAGATORS:-tracecontext,baggage}
 

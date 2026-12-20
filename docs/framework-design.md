@@ -27,7 +27,9 @@ recovered order was never answered, so in that counter it would hide one order t
 
 **Cancel instead of asking first.** After a timeout the checkout could ask for the result and then refund. Between the two
 the payment can still change. One request that payments can apply at any moment has no such gap, and it can be repeated.
-Inside payments a lock makes sure that either the payment or the cancellation refunds, never both.
+In
+the database of payments one rule decides: charged, cancelled, not refunded yet. So either the payment or the cancellation
+refunds, never both and never none.
 
 **A clear "no" is not cancelled.** 503 and a declined card say that nothing was charged. A timeout, a lost connection and
 any other server error say nothing, so only these lead to a cancellation.
@@ -145,6 +147,10 @@ cannot switch a rule off.
 
 ## Found while building it
 
+- Payments kept its results in memory. Once in CI, Gunicorn killed the worker that had just been unfrozen, because it had
+  been silent for more than 30 seconds. The new worker confirmed every cancellation and refunded nothing. The card was
+  charged 0.5 seconds earlier. Payments now has a database, and the tests restart it between the charge and the
+  cancellation.
 - With the queue down, its length is unknown. The first version reported nothing then, so the alert stayed silent in
   exactly the incident it is made for. Now the messages in the outbox count as waiting too, and the
   last known length of the queue stays valid during the outage.

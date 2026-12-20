@@ -5,6 +5,8 @@ bind = "0.0.0.0:8080"
 workers = 1
 threads = 8
 graceful_timeout = 15
+# Gunicorn kills a worker that is silent for this long. A frozen container is silent too, and must not lose its work
+timeout = 300
 # Not used here, and the container user has no home folder to create it in
 control_socket_disable = True
 
