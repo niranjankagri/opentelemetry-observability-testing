@@ -43,6 +43,8 @@ PAID_CALLS = 'sum(http_server_request_duration_seconds_count{job="payments", htt
 # The services export every second. A request can fall between the reading of two counters, so the rules must be
 # evaluated once more after the next export
 EXPORT_SECONDS = 1.0
+# Fires all the time, see alerts/checkout.yaml
+HEARTBEAT = "Watchdog"
 LIMIT_SECONDS = 90
 
 
@@ -84,28 +86,34 @@ def settled_alerts(prometheus: str, orders: int, payments: int) -> dict[str, str
     raise RuntimeError(f"The alerts did not settle within {LIMIT_SECONDS} s ({orders} orders, arrived: {arrived})")
 
 
+def run_phases(stack: Stack, contract: Contract) -> list[dict[str, Any]]:
+    """Sends the journeys phase by phase; returns the HTTP statuses and the settled alerts of each phase."""
+    journeys = {journey.name: journey for journey in contract.journeys}
+    checkout, prometheus = stack.url("checkout", 8080), stack.url("prometheus", 9090)
+    # The zeros must be exported before the first order, or its step from 0 to 1 is lost
+    time.sleep(2 * EXPORT_SECONDS)
+    phases: list[dict[str, Any]] = []
+    orders = payments = 0
+    for phase, names in PHASES.items():
+        statuses = {name: run_journey(checkout, journeys[name]).status for name in names}
+        orders += len(names)
+        payments += sum("payments" not in journeys[name].absent_services for name in names)
+        alerts = settled_alerts(prometheus, orders, payments)
+        phases.append({"phase": phase, "statuses": statuses, "alerts": alerts})
+    return phases
+
+
 def run_variant(variant: str, contract: Contract) -> None:
     started = time.monotonic()
-    journeys = {journey.name: journey for journey in contract.journeys}
-    phases: list[dict[str, Any]] = []
     with Stack(f"alerts/{variant}", VARIANTS[variant], profile="alerts") as stack:
-        checkout, prometheus = stack.url("checkout", 8080), stack.url("prometheus", 9090)
-        # The zeros must be exported before the first order, or its step from 0 to 1 is lost
-        time.sleep(2 * EXPORT_SECONDS)
-        orders = payments = 0
-        for phase, names in PHASES.items():
-            statuses = {name: run_journey(checkout, journeys[name]).status for name in names}
-            orders += len(names)
-            payments += sum("payments" not in journeys[name].absent_services for name in names)
-            alerts = settled_alerts(prometheus, orders, payments)
-            phases.append({"phase": phase, "statuses": statuses, "alerts": alerts})
+        phases = run_phases(stack, contract)
         (stack.out / "alerts.json").write_text(json.dumps(phases, indent=2), encoding="utf-8")
         # Grafana needs a while for its first start, so it starts while the journeys run and is first asked here
         panels = read_dashboard(stack.url("grafana", 3000))
         (stack.out / "dashboard.json").write_text(json.dumps(panels, indent=2), encoding="utf-8")
     print(f"{variant}: {len(phases)} phases in {time.monotonic() - started:.0f} s", flush=True)
     for phase in phases:
-        firing = [name for name, state in phase["alerts"].items() if state == "firing"]
+        firing = [name for name, state in phase["alerts"].items() if state == "firing" and name != HEARTBEAT]
         print(f"  {phase['phase']:15} {', '.join(firing) or 'quiet'}", flush=True)
     for title, values in panels.items():
         shown = ", ".join(f"{name} {value:.2f}" for name, value in values.items())

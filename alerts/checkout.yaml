@@ -31,3 +31,13 @@ groups:
         labels: {severity: ticket}
         annotations:
           summary: "The checkout answers orders it does not count, so the other alerts cannot be trusted"
+
+  - name: meta
+    rules:
+      # Always firing, on purpose. A monitor outside of this chain expects the message and raises the alarm when it stops:
+      # if Prometheus or Alertmanager is down, no other alert can say so
+      - alert: Watchdog
+        expr: vector(1)
+        labels: {severity: heartbeat}
+        annotations:
+          summary: "The alert chain works"

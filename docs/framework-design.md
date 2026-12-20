@@ -31,6 +31,13 @@ of the test's Prometheus is shorter.
 **Two kinds of check for one metric.** The contract compares totals, the alerts look at increases. `late-counter` meets
 the contract and still silences the alerts, so neither check replaces the other.
 
+**The heartbeat is the clock of the delivery run.** How long must a test wait before it may say "the pager got nothing"?
+The heartbeat goes the same way as every alert and is slower than their waiting times. Two heartbeats after the last
+alert, everything that was due has arrived. Only the run without Alertmanager has to wait for a time limit.
+
+**Broken configurations are made from the real one.** `wrong-route` is the repository's Alertmanager file with one word
+replaced when the run starts. A copy in the repository would become outdated without anybody noticing.
+
 **The dashboard is read through Grafana.** The queries could be copied from the file and sent to Prometheus. Asking
 Grafana also covers the file itself, its data source and variables such as `$__range`. The test compares numbers, not
 pictures: a screenshot would only prove that something was drawn.
@@ -94,7 +101,8 @@ cannot switch a rule off.
 
 1. Add the rule to `alerts/checkout.yaml`. Use `increase` only on a series that starts at 0.
 2. Add a phase that triggers it to `PHASES` in `scripts/run_alerts.py`, if no journey does yet.
-3. Add it to the expected alerts in `tests/stack/test_alerts.py`.
+3. Add it to the expected alerts in `tests/stack/test_alerts.py`, and to the expected receiver in `test_delivery.py`.
+   An alert with a new severity goes to the tickets until `alertmanager/alertmanager.yaml` has a route for it.
 
 ## Add a panel
 

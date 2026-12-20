@@ -111,3 +111,18 @@ per journey.
 By looking for what makes them special, not for "long random text", because every trace id is long random text. Many
 providers give their keys a fixed prefix, a JWT has two JSON parts, an IBAN has a length per country and check digits.
 Every detector is tested with similar harmless values and with thousands of random ids.
+
+### 21. The alert fires in Prometheus. Is that enough?
+
+No. It still has to pass the routing, and the receiver has to accept it. One wrong word in a route sends an outage to the
+ticket queue. So the test looks at what the receivers got, not at the state in Prometheus.
+
+### 22. Who tells you that the alerting itself is broken?
+
+Not an alert, because it would take the same broken way. One rule fires all the time, and a monitor outside of the chain
+raises the alarm when its messages stop. This is called a dead man's switch.
+
+### 23. What do you check in a message besides its arrival?
+
+That it comes once, not for every evaluation. That it is sent again after a failed delivery. That it says in one
+sentence what happened. And that it holds no customer data, because messages end up in mails and chats.

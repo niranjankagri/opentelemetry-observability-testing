@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from run_alerts import PHASES, VARIANTS
+from run_alerts import HEARTBEAT, PHASES, VARIANTS
 from run_stack import HEALTHY, ROOT
 from telemetrycheck.contract import Contract
 
@@ -28,8 +28,13 @@ def phases(variant: str) -> list[dict[str, Any]]:
 
 
 def firing(variant: str) -> dict[str, set[str]]:
-    """Phase name -> the alerts that fired. An alert stays on for five minutes, so later phases still show it."""
-    return {p["phase"]: {name for name, state in p["alerts"].items() if state == "firing"} for p in phases(variant)}
+    """Phase name -> the alerts that fired. An alert stays on for five minutes, so later phases still show it.
+
+    The heartbeat must fire in every phase. It is checked here and left out of the result.
+    """
+    found = {p["phase"]: {name for name, state in p["alerts"].items() if state == "firing"} for p in phases(variant)}
+    assert all(HEARTBEAT in names for names in found.values())
+    return {phase: names - {HEARTBEAT} for phase, names in found.items()}
 
 
 def test_tc710_each_failure_raises_its_alert_and_normal_traffic_none() -> None:

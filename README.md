@@ -52,6 +52,23 @@ Customers see the same errors in every column. Two lessons:
   series for timeouts first appears with the value 1, `increase()` sees no step, and the first failure of each kind is
   missed. The healthy service therefore reports every outcome as 0 when it starts.
 
+## Does anybody get the message?
+
+"Firing" is only a state inside Prometheus. `scripts/run_delivery.py` adds a real Alertmanager with the
+[configuration of the repository](alertmanager/alertmanager.yaml) and records which messages arrive where:
+
+| Receiver | `healthy` | `wrong-route` | `alertmanager-down` |
+|---|---|---|---|
+| pager | `PaymentsUnavailable`, refused once and sent again | **nothing** | nothing |
+| tickets | `PaymentTimeout`, once for two timeouts | `PaymentTimeout`, **`PaymentsUnavailable`** | nothing |
+| heartbeat | every 15 to 20 s | every 15 to 20 s | **nothing** |
+
+Prometheus shows the same firing alerts in all three columns.
+
+- **`wrong-route` is one wrong word** in the severity of the pager route. The outage becomes a ticket and nobody wakes up.
+- **`alertmanager-down` cannot be reported by an alert.** So one rule, `Watchdog`, fires all the time, and a monitor
+  outside of the chain has to raise the alarm when its messages stop.
+
 ## Does the dashboard tell the truth?
 
 After the last phase the run asks a real Grafana for the data behind every panel of the
@@ -127,7 +144,8 @@ python scripts/run_stack.py --all            # all variants, about a minute afte
 telemetrycheck reports/healthy               # exit code 0
 telemetrycheck reports/leaked-data           # exit code 1, with the reasons
 python scripts/run_alerts.py                 # which alerts fire and what the dashboard shows
-pytest tests/stack                           # every variant, backends, alerts and dashboard
+python scripts/run_delivery.py               # which messages reach the pager and the tickets
+pytest tests/stack                           # every variant, backends, alerts, delivery, dashboard
 ```
 
 `telemetrycheck` returns 0 when the contract is met, 1 when it is not, and 2 when it cannot judge (no telemetry, a
@@ -147,9 +165,10 @@ The report names the place and the kind of data, never the value: the CI log wou
 | `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
 | `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
 | `alerts/checkout.yaml`, `scripts/run_alerts.py` | The alert rules, and the run that checks which of them fire |
+| `alertmanager/alertmanager.yaml`, `scripts/run_delivery.py` | Who hears about which alert, and the run that checks it |
 | `dashboards/checkout.json`, `scripts/read_dashboard.py` | The dashboard, and the reader that asks Grafana for each panel |
 | `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
-| `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, the alerts per phase, and the dashboard panels |
+| `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, the alerts per phase, the messages per receiver, and the dashboard panels |
 
 More detail: [framework design](docs/framework-design.md), [manual test cases](docs/manual-test-cases.md),
 [interview questions](docs/interview-questions.md).
@@ -162,8 +181,9 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   are not recognised; forbidden attribute names cover part of that.
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
   in the pipeline, not there.
-- The backends are only checked for the healthy run and only for "is it there". The way from a firing
-  alert to a person (Alertmanager, paging) is not tested.
+- The backends are only checked for the healthy run and only for "is it there".
+- The receivers are stand-ins: that the real pager service calls the right person is not tested. Nor is the message that an
+  alert is over, because the alerts look back five minutes.
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
 - A failure in the first second after a start, before the zeros were exported, can still be missed by an alert

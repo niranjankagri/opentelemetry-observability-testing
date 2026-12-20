@@ -1,5 +1,5 @@
 # The services and the Collector. The profile "backends" adds Jaeger, Prometheus and Loki, "alerts"
-# Prometheus and Grafana.
+# Prometheus and Grafana, "delivery" Prometheus, Alertmanager and the receivers of its messages.
 # scripts/run_stack.py starts one Compose project per variant, so host ports are chosen by Docker.
 x-service: &service
   image: telemetry-shop:local
@@ -50,12 +50,33 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
-    profiles: [backends, alerts]
+    profiles: [backends, alerts, delivery]
     command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver"]
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
       - ../alerts:/etc/prometheus/alerts:ro
     ports: ["127.0.0.1::9090"]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    profiles: [delivery]
+    # An empty address: there is only one instance, so it must not wait for others
+    command: ["--config.file=/etc/alertmanager/alertmanager.yaml", "--cluster.listen-address="]
+    volumes:
+      - ${ALERTMANAGER_CONFIG:-../alertmanager/alertmanager.yaml}:/etc/alertmanager/alertmanager.yaml:ro
+
+  notifications:
+    image: telemetry-shop:local
+    profiles: [delivery]
+    command: ["python", "/notifications.py"]
+    volumes:
+      - ./notifications.py:/notifications.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    ports: ["127.0.0.1::8080"]
 
   grafana:
     image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
