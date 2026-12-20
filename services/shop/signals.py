@@ -7,7 +7,7 @@ defects.py override single methods, so the business code is identical in every v
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -18,8 +18,9 @@ from shop.telemetry import Telemetry
 ORDER_ID = "shop.order.id"
 ORDER_OUTCOME = "shop.order.outcome"
 PAYMENT_OUTCOME = "shop.payment.outcome"
-# How an order can end
+# How an order and a payment can end
 OUTCOMES = ("paid", "declined", "rejected", "payment_timeout", "payment_unavailable")
+PAYMENT_OUTCOMES = ("authorized", "declined", "unavailable")
 
 
 @dataclass(frozen=True)
@@ -35,12 +36,22 @@ class Order:
 class CheckoutSignals:
     """Spans, metrics and logs of the checkout service."""
 
+    # Upper limits in seconds, the same as for HTTP requests. The default limits are made for milliseconds: there every
+    # order below 5 s looks the same, and a dashboard shows almost 5 s for all of them
+    duration_limits: Sequence[float] | None = (
+        *(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75),
+        *(1.0, 2.5, 5.0, 7.5, 10.0),
+    )
+
     def __init__(self, telemetry: Telemetry) -> None:
         self.tracer = telemetry.tracers.get_tracer("shop.checkout")
         meter = telemetry.meters.get_meter("shop.checkout")
         self.orders = meter.create_counter("shop.orders", unit="{order}", description="Orders by final outcome")
         self.duration = meter.create_histogram(
-            "shop.checkout.duration", unit="s", description="Time to finish an order"
+            "shop.checkout.duration",
+            unit="s",
+            description="Time to finish an order",
+            explicit_bucket_boundaries_advisory=self.duration_limits,
         )
         self.logger = telemetry.logger()
         self.start_counting()
@@ -85,6 +96,8 @@ class PaymentSignals:
         self.tracer = telemetry.tracers.get_tracer("shop.payments")
         meter = telemetry.meters.get_meter("shop.payments")
         self.payments = meter.create_counter("shop.payments", unit="{payment}", description="Payments by outcome")
+        for outcome in PAYMENT_OUTCOMES:
+            self.payments.add(0, {PAYMENT_OUTCOME: outcome})
         self.logger = telemetry.logger()
 
     @contextmanager

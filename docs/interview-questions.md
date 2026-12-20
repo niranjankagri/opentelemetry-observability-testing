@@ -84,3 +84,18 @@ to see a step. Reporting every outcome as 0 at the start solves that.
 
 By proving first that it could have. The test waits until Prometheus has the data of all requests and has evaluated the
 rules on it, with nothing pending. Asking right after the request would always find silence.
+
+### 16. How do you test a dashboard?
+
+Send traffic whose result you know, then ask Grafana for the data behind each panel and compare the numbers. "The panel
+shows data" is not enough: a broken variant shows 0 % failed payments while half of the orders fail.
+
+### 17. How can a p95 be wrong although every measurement is right?
+
+A histogram stores only how many values fell below each limit. If the first limit is 5 s, all faster requests look the
+same, and the estimate lands near 5 s. The limits must fit the unit and the times that matter, here the 1 s timeout.
+
+### 18. Which panel would you add first to a shop's dashboard?
+
+One that compares two systems, such as authorized payments minus paid orders. Each service can look healthy on its own
+while customers pay for orders that failed.

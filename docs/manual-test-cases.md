@@ -4,7 +4,7 @@ The stack tests (`tests/stack`) written out for a run by hand. A test checks tha
 the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709; each variant then has a folder in `reports/`.
-`python scripts/run_alerts.py` for TC-710 to TC-713; it prints the firing alerts per phase.
+`python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -21,6 +21,11 @@ the same ids.
 | TC-711 | A missing metric silences the alerts but raises the guard | High |
 | TC-712 | A counter without a zero hides the first failure of each kind | High |
 | TC-713 | Customers see the same errors in every variant | Medium |
+| TC-714 | Every panel shows what really happened | High |
+| TC-715 | The dashboard shows customers charged without an order | High |
+| TC-716 | A missing metric makes the dashboard look perfect | High |
+| TC-717 | A counter without a zero hides all first events | High |
+| TC-718 | Coarse buckets show a wrong time | Medium |
 
 ### TC-701 Healthy services meet the contract
 
@@ -108,3 +113,37 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Compare `statuses` in `reports/alerts/<variant>/alerts.json` | 201, 402, 400, then 504, 502, 504 in every variant |
+
+### TC-714 Every panel shows what really happened
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the panels printed for `healthy`, rounded | Orders: paid 1, declined 1, rejected 1, timeout 2, unavailable 1 |
+| 2 | Payments | authorized 3, declined 1, unavailable 1 |
+| 3 | The other panels | Failed payments 50 %, p95 between 1 and 2.5 s, orders not counted 0 |
+
+### TC-715 The dashboard shows customers charged without an order
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read "Charged without an order" for `healthy` | 2, one for each timeout |
+
+### TC-716 A missing metric makes the dashboard look perfect
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read "Failed payments" for `missing-metric` | 0 %, although three of six orders failed |
+| 2 | Read "Orders not counted" | 3 |
+
+### TC-717 A counter without a zero hides all first events
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read "Orders by outcome" for `late-counter` | Only one timeout, although six orders were sent |
+
+### TC-718 Coarse buckets show a wrong time
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read "Checkout time (p95)" for `coarse-buckets` | 4.75 s |
+| 2 | Compare the other panels with `healthy` | The same |

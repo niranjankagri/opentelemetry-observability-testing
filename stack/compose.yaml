@@ -1,4 +1,5 @@
-# The services and the Collector. The profile "backends" adds Jaeger, Prometheus and Loki, "alerts" only Prometheus.
+# The services and the Collector. The profile "backends" adds Jaeger, Prometheus and Loki, "alerts"
+# Prometheus and Grafana.
 # scripts/run_stack.py starts one Compose project per variant, so host ports are chosen by Docker.
 x-service: &service
   image: telemetry-shop:local
@@ -55,6 +56,23 @@ services:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
       - ../alerts:/etc/prometheus/alerts:ro
     ports: ["127.0.0.1::9090"]
+
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    profiles: [alerts]
+    environment:
+      # Only reachable from this machine, and only for the length of the run
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      # Nothing is fetched from or reported to the internet
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    volumes:
+      - ./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/datasource.yaml:ro
+      - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ../dashboards:/etc/dashboards:ro
+    ports: ["127.0.0.1::3000"]
 
   loki:
     image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
