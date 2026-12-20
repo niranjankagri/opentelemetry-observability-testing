@@ -61,6 +61,12 @@ class LateCounter(CheckoutSignals):
         pass
 
 
+class CoarseBuckets(CheckoutSignals):
+    """Uses the default histogram limits. Contract and alerts are fine, but the dashboard shows a wrong time."""
+
+    duration_limits = None
+
+
 VARIANTS: dict[str, type[CheckoutSignals]] = {
     "": CheckoutSignals,
     "missing-metric": MissingMetric,
@@ -69,6 +75,7 @@ VARIANTS: dict[str, type[CheckoutSignals]] = {
     "uncorrelated-logs": UncorrelatedLogs,
     "high-cardinality": HighCardinality,
     "late-counter": LateCounter,
+    "coarse-buckets": CoarseBuckets,
 }
 
 

@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 import run_alerts
 import run_stack
 from shop import checkout, defects, payments
-from shop.signals import OUTCOMES
+from shop.signals import OUTCOMES, PAYMENT_OUTCOMES
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
 
@@ -166,7 +166,7 @@ def test_payment_outcomes(
     assert response.status_code == status
     span = next(span for span in recorder.spans.get_finished_spans() if span.name == "payments.authorize")
     assert (span.attributes["shop.payment.outcome"], span.status.status_code.name) == (outcome, span_status)
-    assert recorder.counter("shop.payments") == {outcome: 1}
+    assert recorder.counter("shop.payments") == dict.fromkeys(PAYMENT_OUTCOMES, 0) | {outcome: 1}
 
 
 def test_test_cards_have_a_valid_check_digit() -> None:

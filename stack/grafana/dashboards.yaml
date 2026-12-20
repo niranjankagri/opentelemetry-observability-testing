@@ -1,0 +1,4 @@
+# Loads every dashboard file of the repository, so the tested dashboard is the one that would be deployed.
+apiVersion: 1
+providers:
+  - {name: repository, type: file, options: {path: /etc/dashboards}}

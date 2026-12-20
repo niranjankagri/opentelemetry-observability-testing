@@ -50,6 +50,30 @@ Customers see the same errors in every column. Two lessons:
   series for timeouts first appears with the value 1, `increase()` sees no step, and the first failure of each kind is
   missed. The healthy service therefore reports every outcome as 0 when it starts.
 
+## Does the dashboard tell the truth?
+
+After the last phase the run asks a real Grafana for the data behind every panel of the
+[dashboard](dashboards/checkout.json), and compares it with what really happened: six orders, of which two timed out and
+one met an outage.
+
+![The checkout dashboard after the healthy run](docs/images/dashboard-healthy.png)
+
+| Panel | What happened | `healthy` | `missing-metric` | `late-counter` | `coarse-buckets` |
+|---|---|---|---|---|---|
+| Orders by outcome | 6 orders | 6 | **3** | **1** | 6 |
+| Failed payments | 50 % | 50 % | **0 %** | **100 %** | 50 % |
+| Charged without an order | 2 | 2 | 2 | **3** | 2 |
+| Checkout time (p95) | about 1 s | 2.4 s | **no data** | 2.4 s | **4.75 s** |
+| Orders not counted | 0 | 0 | 3 | 0 | 0 |
+
+- **"Charged without an order"** makes the late payments of the timeout journey visible: two customers saw an error and
+  may have been charged.
+- **`missing-metric` looks perfect.** Half of the orders failed and the panel says 0 %. Only "Orders not counted" gives
+  it away.
+- **`coarse-buckets` was a real mistake in this project.** The default limits of an OpenTelemetry histogram are made for
+  milliseconds, but the metric is in seconds: every order below five seconds looked the same. The contract and the
+  alerts were green; only the question "is this number true?" found it.
+
 ## How it works
 
 ```text
@@ -96,8 +120,8 @@ pytest -m "not stack"                        # unit tests, no containers
 python scripts/run_stack.py --all            # all variants, about a minute after the images are pulled
 telemetrycheck reports/healthy               # exit code 0
 telemetrycheck reports/leaked-data           # exit code 1, with the reasons
-python scripts/run_alerts.py                 # which alerts fire, about a minute
-pytest tests/stack                           # every variant, the backends and the alerts
+python scripts/run_alerts.py                 # which alerts fire and what the dashboard shows
+pytest tests/stack                           # every variant, backends, alerts and dashboard
 ```
 
 `telemetrycheck` returns 0 when the contract is met, 1 when it is not, and 2 when it cannot judge (no telemetry, a
@@ -117,8 +141,9 @@ The report names the place and the kind of data, never the value: the CI log wou
 | `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
 | `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
 | `alerts/checkout.yaml`, `scripts/run_alerts.py` | The alert rules, and the run that checks which of them fire |
+| `dashboards/checkout.json`, `scripts/read_dashboard.py` | The dashboard, and the reader that asks Grafana for each panel |
 | `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
-| `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, and the alerts per phase |
+| `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, the alerts per phase, and the dashboard panels |
 
 More detail: [framework design](docs/framework-design.md), [manual test cases](docs/manual-test-cases.md),
 [interview questions](docs/interview-questions.md).
@@ -131,9 +156,12 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   addresses or other free text are not recognised.
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
   in the pipeline, not there.
-- The backends are only checked for the healthy run and only for "is it there". Dashboards are not tested, and
-  neither is the way from a firing alert to a person (Alertmanager, paging).
-- A failure in the first second after a start, before the zeros were exported, can still be missed by an alert.
+- The backends are only checked for the healthy run and only for "is it there". The way from a firing
+  alert to a person (Alertmanager, paging) is not tested.
+- The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
+  histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
+- A failure in the first second after a start, before the zeros were exported, can still be missed by an alert
+  and by the dashboard.
 - The services are small stand-ins; the card numbers are public test numbers.
 
 ## License

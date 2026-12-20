@@ -31,6 +31,13 @@ of the test's Prometheus is shorter.
 **Two kinds of check for one metric.** The contract compares totals, the alerts look at increases. `late-counter` meets
 the contract and still silences the alerts, so neither check replaces the other.
 
+**The dashboard is read through Grafana.** The queries could be copied from the file and sent to Prometheus. Asking
+Grafana also covers the file itself, its data source and variables such as `$__range`. The test compares numbers, not
+pictures: a screenshot would only prove that something was drawn.
+
+**Each layer has a defect that only it can find.** The contract finds a leaked card number, the alert run finds the
+missing zero, the dashboard run finds wrong histogram limits. That is the reason to have all three.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -70,8 +77,15 @@ cannot switch a rule off.
 2. Add a phase that triggers it to `PHASES` in `scripts/run_alerts.py`, if no journey does yet.
 3. Add it to the expected alerts in `tests/stack/test_alerts.py`.
 
+## Add a panel
+
+1. Add it to `dashboards/checkout.json`, or export the dashboard from Grafana. Keep the `uid` and use instant queries.
+2. Add its title and the true value to `tests/stack/test_dashboard.py`. A panel without an expectation fails the tests.
+
 ## Found while building it
 
+- `shop.checkout.duration` used the default histogram limits (0, 5, 10, 25, ...), which fit milliseconds, with a metric
+  in seconds. The p95 panel showed 4.75 s for every mix of orders. It is now a broken variant, `coarse-buckets`.
 - `OTEL_PROPAGATORS=none` is a valid setting, but with opentelemetry-instrumentation-flask 0.67b2 every traced request
   then failed with HTTP 500. The `lost-context` variant therefore uses `baggage` alone, a likelier mistake anyway.
 - The HTTP conventions treat a 402 differently on each side: the client span is an error, the server span is not. The

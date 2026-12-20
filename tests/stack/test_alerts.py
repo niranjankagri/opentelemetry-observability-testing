@@ -60,6 +60,11 @@ def test_tc712_a_counter_without_a_zero_hides_the_first_failure_of_each_kind() -
     }
 
 
+def test_coarse_buckets_do_not_change_the_alerts() -> None:
+    """The alerts look at counts, so this defect is left for the dashboard test."""
+    assert firing("coarse-buckets") == firing(HEALTHY)
+
+
 def test_tc713_customers_see_the_same_errors_in_every_variant(contract: Contract) -> None:
     """The silent alerts are not explained by fewer failures."""
     expected = {journey.name: journey.expect_status for journey in contract.journeys}
