@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-726; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-728; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -35,13 +35,15 @@ the same ids.
 | TC-724 | The heartbeat stops when Alertmanager is down | High |
 | TC-725 | Prometheus shows the same alerts in every variant | Medium |
 | TC-726 | A message says what happened without customer data | Medium |
+| TC-727 | A stopped shipping service is noticed although customers are happy | High |
+| TC-728 | An order keeps its trace while it waits | High |
 
 ### TC-701 Healthy services meet the contract
 
 | # | Step | Expected result |
 |---|---|---|
 | 1 | `telemetrycheck reports/healthy` | `PASSED`, exit code 0 |
-| 2 | Read the journey table | Four journeys with 5 spans and 2 logs, "invalid order" with 1 and 1 |
+| 2 | Read the journey table | "paid order" with 7 spans and 3 logs, three journeys with 5 and 2, "invalid order" with 1 and 1 |
 
 ### TC-702 Broken telemetry is blocked for its own reason
 
@@ -67,13 +69,13 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Open `reports/healthy/backends.json`, part `traces` | One trace per journey |
-| 2 | Count its spans | 5, and 1 for "invalid order" |
+| 2 | Count its spans | 7 for "paid order", 1 for "invalid order", 5 for the others |
 
 ### TC-706 Loki finds the logs of a journey by trace id
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | Same file, part `logs` (the query filters by `trace_id`) | 2 records per journey, 1 for "invalid order" |
+| 1 | Same file, part `logs` (the query filters by `trace_id`) | 3 records for "paid order", 1 for "invalid order", 2 for the others |
 
 ### TC-707 Prometheus counts one order per outcome
 
@@ -162,7 +164,7 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | `telemetrycheck reports/leftover-span` | `BLOCKED` with one violation, for "paid order" |
-| 2 | Read the column "Spans in trace" | 6 instead of 5 in four journeys; the other three are allowed to have it |
+| 2 | Read the column "Spans in trace" | One more than in `healthy` in four journeys; the other three are allowed to have it |
 
 ### TC-720 Leaked credentials are named but not repeated
 
@@ -207,3 +209,17 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Read the alerts in the messages of `healthy` | Each has a summary; no card number, email address or token |
+
+### TC-727 A stopped shipping service is noticed although customers are happy
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `order` in `reports/delivery/backlog/delivery.json` | HTTP 201 |
+| 2 | Read the messages to `tickets` | `ShippingBacklog` with the status `firing`, later with `resolved`, nothing else |
+
+### TC-728 An order keeps its trace while it waits
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `waited_seconds` in the same file | More than 30 |
+| 2 | Search `reports/delivery/backlog/telemetry.jsonl` for the trace id of the order | It contains `process paid-orders` from the service `shipping` |

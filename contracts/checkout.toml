@@ -30,8 +30,20 @@ name = "shop.payments"
 unit = "{payment}"
 attributes = ["shop.payment.outcome"]
 
+[[metric]]
+service = "shipping"
+name = "shop.shipments"
+unit = "{shipment}"
+attributes = []
 
-# Everything works: one trace through both services, nothing marked as an error.
+[[metric]]
+service = "checkout"
+name = "shop.shipping.waiting"
+unit = "{order}"
+attributes = []
+
+
+# Everything works: one trace through all three services and the queue, nothing marked as an error.
 [[journey]]
 name = "paid order"
 strict = true
@@ -105,6 +117,35 @@ body = "payment finished"
 severity = "INFO"
 span = "payments: payments.authorize"
 attributes = { "shop.payment.outcome" = "authorized" }
+
+
+# After the payment, through the queue. Shipping works on its own time, but in the same trace.
+[[journey.span]]
+service = "checkout"
+name = "send paid-orders"
+kind = "PRODUCER"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "messaging.destination.name" = "paid-orders" }
+
+[[journey.span]]
+service = "shipping"
+name = "process paid-orders"
+kind = "CONSUMER"
+parent = "checkout: send paid-orders"
+status = "UNSET"
+attributes = { "messaging.destination.name" = "paid-orders" }
+
+[[journey.metric]]
+service = "shipping"
+name = "shop.shipments"
+attributes = {}
+
+[[journey.log]]
+service = "shipping"
+body = "order shipped"
+severity = "INFO"
+span = "shipping: process paid-orders"
 
 
 # A business outcome, not a failure: no server span is an error. The client span is, because the HTTP

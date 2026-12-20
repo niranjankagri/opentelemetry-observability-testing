@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Event
 
 import pytest
+import redis
 import requests
 from flask import Flask
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.sdk.logs import LoggerProvider
 from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -20,8 +22,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 import run_alerts
 import run_stack
-from shop import checkout, defects, payments
-from shop.signals import OUTCOMES, PAYMENT_OUTCOMES
+from shop import checkout, defects, payments, shipping
+from shop.order_queue import OrderQueue
+from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
 
@@ -49,15 +52,47 @@ class Recorder:
 
     def counter(self, name: str) -> dict[str, int]:
         """Counter values by outcome."""
-        data = self.metrics.get_metrics_data()
-        return {
-            next(iter(point.attributes.values())): point.value
-            for resource in data.resource_metrics
+        return {next(iter(point.attributes.values())): point.value for point in self.points(name)}
+
+    def values(self, name: str) -> list[int]:
+        return [point.value for point in self.points(name)]
+
+    def points(self, name: str) -> list[NumberDataPoint]:
+        return [
+            point
+            for resource in self.metrics.get_metrics_data().resource_metrics
             for scope in resource.scope_metrics
             for metric in scope.metrics
             if metric.name == name
             for point in metric.data.data_points
-        }
+        ]
+
+
+@dataclass
+class ListQueue(OrderQueue):
+    """The queue without a server."""
+
+    messages: list[dict[str, str]] = field(default_factory=list)
+    broken: bool = False
+
+    def put(self, message: dict[str, str]) -> None:
+        if self.broken:
+            raise redis.ConnectionError
+        self.messages.append(message)
+
+    def take(self) -> tuple[str, dict[str, str]] | None:
+        return ("1-0", self.messages[0]) if self.messages else None
+
+    def done(self, message_id: str) -> None:
+        self.messages.pop(0)
+
+    def waiting(self) -> int | None:
+        return None if self.broken else len(self.messages)
+
+
+@pytest.fixture
+def queue() -> ListQueue:
+    return ListQueue()
 
 
 @pytest.fixture
@@ -66,8 +101,8 @@ def recorder() -> Recorder:
 
 
 @pytest.fixture
-def app(recorder: Recorder) -> Iterator[Flask]:
-    yield checkout.create_app(recorder.telemetry)
+def app(recorder: Recorder, queue: ListQueue) -> Iterator[Flask]:
+    yield checkout.create_app(recorder.telemetry, queue)
     # The requests library is patched process-wide, so the next app needs a clean start
     RequestsInstrumentor().uninstrument()
 
@@ -137,6 +172,51 @@ def test_invalid_orders_are_rejected_without_a_payment(app: Flask, recorder: Rec
     assert app.test_client().post("/orders", json=body).status_code == 400
     assert recorder.counter("shop.orders") == NO_ORDERS | {"rejected": 1}
     assert [span.name for span in recorder.spans.get_finished_spans()] == ["POST /orders"]
+
+
+def test_shipping_continues_the_trace_of_the_order(
+    app: Flask, recorder: Recorder, queue: ListQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_with(monkeypatch, 200)
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    assert [message["order_id"] for message in queue.messages] == [order_id]
+
+    # Told to stop before it has started: the waiting order is shipped all the same
+    receiver, stopping = Recorder.create("shipping"), Event()
+    stopping.set()
+    shipping.work(queue, ShippingSignals(receiver.telemetry), stopping)
+
+    sent = next(span for span in recorder.spans.get_finished_spans() if span.name == "send paid-orders")
+    (processed,) = receiver.spans.get_finished_spans()
+    assert (processed.context.trace_id, processed.parent.span_id) == (sent.context.trace_id, sent.context.span_id)
+    (log,) = receiver.logs.get_finished_logs()
+    assert log.log_record.span_id == processed.context.span_id
+    assert queue.messages == []
+
+
+@pytest.mark.parametrize(("payment", "waiting"), [(200, 1), (402, 0), (503, 0)])
+def test_only_paid_orders_wait_for_shipping(
+    app: Flask, recorder: Recorder, monkeypatch: pytest.MonkeyPatch, payment: int, waiting: int
+) -> None:
+    answer_with(monkeypatch, payment)
+    app.test_client().post("/orders", json=ORDER)
+    assert recorder.values("shop.shipping.waiting") == [waiting]
+
+
+def test_a_queue_outage_does_not_undo_a_paid_order(
+    app: Flask, recorder: Recorder, queue: ListQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_with(monkeypatch, 200)
+    queue.broken = True
+    assert app.test_client().post("/orders", json=ORDER).status_code == 201
+    sent = next(span for span in recorder.spans.get_finished_spans() if span.name == "send paid-orders")
+    assert sent.status.status_code.name == "ERROR"
+    assert recorder.values("shop.shipping.waiting") == []
+
+
+def test_queue_length_is_unknown_when_the_server_is_gone() -> None:
+    """Not 0, which would mean that all orders are shipped. Nothing listens on port 9."""
+    assert OrderQueue.connect("redis://127.0.0.1:9").waiting() is None
 
 
 def test_health_checks_leave_no_telemetry(app: Flask, recorder: Recorder) -> None:

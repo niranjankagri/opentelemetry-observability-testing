@@ -20,8 +20,10 @@ x-telemetry: &telemetry
 services:
   checkout:
     <<: *service
+    depends_on: &queue {collector: {condition: service_started}, queue: {condition: service_healthy}}
     environment:
       <<: *telemetry
+      ORDER_QUEUE_URL: redis://queue:6379
       PAYMENTS_URL: http://payments:8080
       PAYMENTS_TIMEOUT_SECONDS: "1"
       TELEMETRY_DEFECT: ${TELEMETRY_DEFECT:-}
@@ -34,6 +36,25 @@ services:
       <<: *telemetry
       SLOW_PAYMENT_SECONDS: "3"
       OTEL_PROPAGATORS: ${PAYMENTS_PROPAGATORS:-tracecontext,baggage}
+
+  # No port and no health check: from outside nobody can see whether it works
+  shipping:
+    image: telemetry-shop:local
+    command: ["python", "-m", "shop.shipping"]
+    depends_on: *queue
+    environment:
+      <<: *telemetry
+      ORDER_QUEUE_URL: redis://queue:6379
+
+  queue:
+    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
+    # Nothing is kept on disk: every run starts with an empty queue
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
 
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
@@ -52,6 +73,9 @@ services:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     profiles: [backends, alerts, delivery]
     command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver"]
+    # Prometheus repeats an alert only after a minute, so one sent before Alertmanager listens arrives very late.
+    # Not required: the other profiles have no Alertmanager
+    depends_on: {alertmanager: {condition: service_healthy, required: false}}
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
       - ../alerts:/etc/prometheus/alerts:ro
@@ -64,6 +88,11 @@ services:
     command: ["--config.file=/etc/alertmanager/alertmanager.yaml", "--cluster.listen-address="]
     volumes:
       - ${ALERTMANAGER_CONFIG:-../alertmanager/alertmanager.yaml}:/etc/alertmanager/alertmanager.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9093/-/ready"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
 
   notifications:
     image: telemetry-shop:local

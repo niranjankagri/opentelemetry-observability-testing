@@ -25,6 +25,7 @@ pytestmark = [
 # The exact rules each defect must break. More would mean a defect is not isolated, fewer that the gate missed it.
 EXPECTED = {
     "lost-context": {"span-missing", "stray-trace", "log-missing"},
+    "lost-queue-context": {"span-missing", "stray-trace", "log-missing"},
     "missing-metric": {"metric-total"},
     "swallowed-error": {"span-status", "span-attribute"},
     "leaked-data": {"sensitive-data"},

@@ -39,7 +39,7 @@ VARIANTS: dict[str, dict[str, str]] = {
     **{
         name: {"TELEMETRY_DEFECT": name}
         for name in (
-            *("missing-metric", "swallowed-error", "leaked-data", "leaked-credentials"),
+            *("lost-queue-context", "missing-metric", "swallowed-error", "leaked-data", "leaked-credentials"),
             *("uncorrelated-logs", "high-cardinality", "leftover-span"),
         )
     },
@@ -129,7 +129,7 @@ def get_json(url: str) -> dict[str, Any]:
 def query_backends(stack: Stack, contract: Contract, runs: list[JourneyRun]) -> dict[str, Any]:
     """Asks each backend for the journeys until everything has arrived, for at most a minute."""
     jaeger, prometheus, loki = (stack.url(*p) for p in (("jaeger", 16686), ("prometheus", 9090), ("loki", 3100)))
-    logql = '{service_name=~"checkout|payments"} | trace_id="%s"'
+    logql = '{service_name=~"checkout|payments|shipping"} | trace_id="%s"'
     deadline = time.monotonic() + 60
     while True:
         evidence = {
@@ -171,7 +171,9 @@ def run_variant(variant: str, contract: Contract) -> None:
         checkout = stack.url("checkout", 8080)
         runs = [run_journey(checkout, journey) for journey in contract.journeys]
         (stack.out / "journeys.json").write_text(json.dumps([asdict(run) for run in runs], indent=2), encoding="utf-8")
+        # In the direction of the data: shipping empties the queue before it stops, so nothing may be added after that
         stack.compose("stop", "--timeout", "20", "checkout", "payments")
+        stack.compose("stop", "--timeout", "20", "shipping")
         if backends:
             evidence = query_backends(stack, contract, runs)
             (stack.out / "backends.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")

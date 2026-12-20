@@ -15,7 +15,16 @@ groups:
         annotations:
           summary: "Orders fail because the payments service is unavailable"
 
-      # Guards the two rules above: they stay silent when the service stops counting. Every answered request must be a
+      # Customers see nothing of this: their order is paid. The checkout reports the queue length, because a shipping
+      # service that is down cannot report anything. Short waits are normal, hence "for"
+      - alert: ShippingBacklog
+        expr: max by (job) (shop_shipping_waiting{job="checkout"}) > 0
+        for: 30s
+        labels: {severity: ticket}
+        annotations:
+          summary: "Paid orders are waiting for shipment; check the shipping service"
+
+      # Guards the payment rules above: they stay silent when the service stops counting. Every answered request must be a
       # counted order. Totals are compared per instance, because both counters restart together.
       # "or 0 *" covers the case that the order counter is gone completely.
       - alert: OrdersNotCounted
