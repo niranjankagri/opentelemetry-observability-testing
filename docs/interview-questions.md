@@ -66,4 +66,21 @@ for the gate and to three backends without a change in the services.
 ### 12. What would you do differently in production?
 
 Sample traces, but keep all that contain errors. Run this check in the pipeline, and watch the Collector's own metrics
-for refused or dropped data. Add tests for alert rules, for example with `promtool`.
+for refused or dropped data.
+
+### 13. How do you test an alert rule?
+
+`promtool` feeds made-up numbers into the rule, which checks its logic quickly. It cannot tell whether the service sends
+such numbers. Here real journeys run against the real services, and a real Prometheus says which alerts fire. Normal
+traffic must stay quiet, because an alert that fires without a reason is soon ignored.
+
+### 14. How can an alert stay silent although the failure happened?
+
+Two ways are tested. The metric is not sent, so the rule has nothing to look at; a second rule that compares two
+independent counters notices it. Or the series first appears with the value 1, and `increase()` needs an earlier sample
+to see a step. Reporting every outcome as 0 at the start solves that.
+
+### 15. How do you prove that an alert did not fire?
+
+By proving first that it could have. The test waits until Prometheus has the data of all requests and has evaluated the
+rules on it, with nothing pending. Asking right after the request would always find silence.

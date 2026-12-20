@@ -30,6 +30,26 @@ gate must block each one, for exactly its own reason:
 | `uncorrelated-logs` | logs without a trace id | `log-uncorrelated` |
 | `high-cardinality` | the order id on a metric: a new time series for every order | `metric-attribute` |
 
+## Do the alerts fire?
+
+Good telemetry is only useful if somebody notices it. `scripts/run_alerts.py` runs the same journeys phase by phase and
+asks a real Prometheus which of the [alert rules](alerts/checkout.yaml) fire:
+
+| Phase | `healthy` | `missing-metric` | `late-counter` |
+|---|---|---|---|
+| normal traffic, with a declined card and an invalid order | quiet | quiet | quiet |
+| first timeout | `PaymentTimeout` | `OrdersNotCounted` | **quiet** |
+| outage | + `PaymentsUnavailable` | `OrdersNotCounted` | **quiet** |
+| second timeout | both | `OrdersNotCounted` | `PaymentTimeout` |
+
+Customers see the same errors in every column. Two lessons:
+
+- **An alert cannot report that its own metric is missing.** With `missing-metric` both payment alerts stay silent.
+  `OrdersNotCounted` compares answered requests with counted orders and reports the gap.
+- **A counter needs a zero to start from.** In `late-counter` every total is right and the contract is met. But the
+  series for timeouts first appears with the value 1, `increase()` sees no step, and the first failure of each kind is
+  missed. The healthy service therefore reports every outcome as 0 when it starts.
+
 ## How it works
 
 ```text
@@ -76,7 +96,8 @@ pytest -m "not stack"                        # unit tests, no containers
 python scripts/run_stack.py --all            # all variants, about a minute after the images are pulled
 telemetrycheck reports/healthy               # exit code 0
 telemetrycheck reports/leaked-data           # exit code 1, with the reasons
-pytest tests/stack                           # every variant, plus Jaeger, Prometheus and Loki
+python scripts/run_alerts.py                 # which alerts fire, about a minute
+pytest tests/stack                           # every variant, the backends and the alerts
 ```
 
 `telemetrycheck` returns 0 when the contract is met, 1 when it is not, and 2 when it cannot judge (no telemetry, a
@@ -95,8 +116,9 @@ The report names the place and the kind of data, never the value: the CI log wou
 | `contracts/checkout.toml` | Journeys and expected signals; a new journey needs no code |
 | `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
 | `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
+| `alerts/checkout.yaml`, `scripts/run_alerts.py` | The alert rules, and the run that checks which of them fire |
 | `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
-| `tests/stack` | The captured runs: exact reasons per variant, and what the three backends answered |
+| `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, and the alerts per phase |
 
 More detail: [framework design](docs/framework-design.md), [manual test cases](docs/manual-test-cases.md),
 [interview questions](docs/interview-questions.md).
@@ -109,8 +131,9 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   addresses or other free text are not recognised.
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
   in the pipeline, not there.
-- The backends are only checked for the healthy run and only for "is it there". Dashboards and alert rules are not
-  tested.
+- The backends are only checked for the healthy run and only for "is it there". Dashboards are not tested, and
+  neither is the way from a firing alert to a person (Alertmanager, paging).
+- A failure in the first second after a start, before the zeros were exported, can still be missed by an alert.
 - The services are small stand-ins; the card numbers are public test numbers.
 
 ## License

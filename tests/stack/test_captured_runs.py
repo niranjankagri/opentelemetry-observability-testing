@@ -106,7 +106,8 @@ def test_tc709_reports_do_not_repeat_leaked_values(contract: Contract) -> None:
 
 
 def test_case_ids_are_documented() -> None:
-    """The manual test cases and this file must list the same ids."""
+    """The manual test cases and the stack tests must list the same ids."""
     documented = set(re.findall(r"TC-(7\d\d)", (ROOT / "docs/manual-test-cases.md").read_text(encoding="utf-8")))
-    automated = set(re.findall(r"def test_tc(\d{3})_", Path(__file__).read_text(encoding="utf-8")))
+    tests = [path.read_text(encoding="utf-8") for path in Path(__file__).parent.glob("test_*.py")]
+    automated = {case for text in tests for case in re.findall(r"def test_tc(\d{3})_", text)}
     assert documented == automated

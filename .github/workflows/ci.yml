@@ -1,5 +1,5 @@
 # Two jobs: the code on its own, then the real stack. The stack job runs the user journeys against the services,
-# passes the healthy telemetry, and must block every deliberately broken variant.
+# passes the healthy telemetry, must block every deliberately broken variant, and checks which alerts fire.
 name: CI
 
 on:
@@ -77,7 +77,11 @@ jobs:
             fi
           done
 
-      - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki)
+      # After the gates: they treat every folder in reports/ as a variant, and this adds reports/alerts
+      - name: Run the journeys phase by phase against the alert rules
+        run: python scripts/run_alerts.py
+
+      - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki, alerts)
         run: pytest tests/stack -v --junitxml=reports/junit-stack.xml
 
       - uses: actions/upload-artifact@v7

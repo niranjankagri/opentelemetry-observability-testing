@@ -1,0 +1,5 @@
+# Prometheus receives the metrics over OTLP, so nothing is scraped. The rules are evaluated every second to keep the
+# alert run short; the rules themselves are the ones for production.
+global:
+  evaluation_interval: 1s
+rule_files: [/etc/prometheus/alerts/*.yaml]

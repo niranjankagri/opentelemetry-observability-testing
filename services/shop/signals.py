@@ -18,6 +18,8 @@ from shop.telemetry import Telemetry
 ORDER_ID = "shop.order.id"
 ORDER_OUTCOME = "shop.order.outcome"
 PAYMENT_OUTCOME = "shop.payment.outcome"
+# How an order can end
+OUTCOMES = ("paid", "declined", "rejected", "payment_timeout", "payment_unavailable")
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,12 @@ class CheckoutSignals:
             "shop.checkout.duration", unit="s", description="Time to finish an order"
         )
         self.logger = telemetry.logger()
+        self.start_counting()
+
+    def start_counting(self) -> None:
+        """Reports every outcome as 0 first. An alert on the increase cannot see a series that begins with 1."""
+        for outcome in OUTCOMES:
+            self.orders.add(0, {ORDER_OUTCOME: outcome})
 
     @contextmanager
     def charging(self, order: Order) -> Iterator[Span]:

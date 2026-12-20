@@ -54,6 +54,13 @@ class HighCardinality(CheckoutSignals):
         self.duration.record(seconds, {ORDER_OUTCOME: outcome})
 
 
+class LateCounter(CheckoutSignals):
+    """Leaves out the zeros. Every total is right, so the contract is met, but the first failure raises no alert."""
+
+    def start_counting(self) -> None:
+        pass
+
+
 VARIANTS: dict[str, type[CheckoutSignals]] = {
     "": CheckoutSignals,
     "missing-metric": MissingMetric,
@@ -61,6 +68,7 @@ VARIANTS: dict[str, type[CheckoutSignals]] = {
     "leaked-data": LeakedData,
     "uncorrelated-logs": UncorrelatedLogs,
     "high-cardinality": HighCardinality,
+    "late-counter": LateCounter,
 }
 
 
