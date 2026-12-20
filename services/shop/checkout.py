@@ -1,4 +1,4 @@
-"""The checkout service: validates an order, charges it through the payments service and hands it over to shipping."""
+"""The checkout service: validates an order, charges it through the payments service and saves it for shipping."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import os
 import time
 import uuid
 
-import redis
 import requests
 from flask import Flask, request
 from flask.typing import ResponseReturnValue
@@ -15,6 +14,8 @@ from opentelemetry.instrumentation.requests import RequestsInstrumentor
 
 from shop import defects
 from shop.order_queue import OrderQueue
+from shop.order_store import OrderStore
+from shop.relay import Relay
 from shop.signals import Order
 from shop.telemetry import Telemetry
 
@@ -24,17 +25,28 @@ PRICE_CENTS = 1_250
 STATUS = {"paid": 201, "declined": 402, "rejected": 400, "payment_timeout": 504, "payment_unavailable": 502}
 
 
-def create_app(telemetry: Telemetry | None = None, queue: OrderQueue | None = None) -> Flask:
-    """Builds the service. Tests pass their own telemetry and queue; the container uses OTLP and Valkey."""
+def create_app(
+    telemetry: Telemetry | None = None, queue: OrderQueue | None = None, store: OrderStore | None = None
+) -> Flask:
+    """Builds the service. Tests pass their own telemetry, queue and store; the container uses OTLP and Valkey."""
     telemetry = telemetry or Telemetry.otlp("checkout")
     queue = queue or OrderQueue.connect(os.environ.get("ORDER_QUEUE_URL", "redis://localhost:6379"))
     signals = defects.checkout_signals(os.environ.get("TELEMETRY_DEFECT", ""))(telemetry)
-    signals.watch_queue(queue.waiting)
+    store = store or OrderStore(os.environ.get("ORDER_STORE_PATH", "orders.db"))
+    # Both places where an order can wait. If the queue is down, new orders stay in the outbox and the number grows
+    signals.watch_waiting(lambda: store.unsent() + queue.waiting())
+    relay = Relay(store, queue, signals)
     payments_url = os.environ.get("PAYMENTS_URL", "http://localhost:8081")
     timeout = float(os.environ.get("PAYMENTS_TIMEOUT_SECONDS", "1"))
 
     app = Flask("checkout")
-    app.extensions["telemetry"] = telemetry
+
+    def shutdown() -> None:
+        relay.stop()
+        telemetry.shutdown()
+
+    app.extensions["shutdown"] = shutdown
+    app.extensions["relay"] = relay
     FlaskInstrumentor().instrument_app(
         app, tracer_provider=telemetry.tracers, meter_provider=telemetry.meters, excluded_urls="health"
     )
@@ -50,7 +62,8 @@ def create_app(telemetry: Telemetry | None = None, queue: OrderQueue | None = No
         order = parse_order(request.get_json(silent=True))
         outcome = charge(order) if order else "rejected"
         if order and outcome == "paid":
-            hand_over(order)
+            store.save_paid(order.id, order.amount_cents, {"order_id": order.id, **signals.trace_fields()})
+            relay.wake.set()
         signals.finished(outcome, time.perf_counter() - started, order)
         return {"outcome": outcome, "order_id": order.id if order else None}, STATUS[outcome]
 
@@ -69,15 +82,6 @@ def create_app(telemetry: Telemetry | None = None, queue: OrderQueue | None = No
                 signals.charge_failed(span, str(response.status_code))
                 return "payment_unavailable"
             return "paid" if response.ok else "declined"
-
-    def hand_over(order: Order) -> None:
-        try:
-            with signals.sending(order) as trace_fields:
-                queue.put({"order_id": order.id, **trace_fields})
-        except redis.RedisError:
-            # The customer has paid, so the answer stays "paid". The span has recorded the error. A real shop would
-            # store the message together with the order and send it later (outbox pattern)
-            pass
 
     return app
 

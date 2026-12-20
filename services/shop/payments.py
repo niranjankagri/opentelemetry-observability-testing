@@ -27,7 +27,7 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
     slow_seconds = float(os.environ.get("SLOW_PAYMENT_SECONDS", "3"))
 
     app = Flask("payments")
-    app.extensions["telemetry"] = telemetry
+    app.extensions["shutdown"] = telemetry.shutdown
     FlaskInstrumentor().instrument_app(
         app, tracer_provider=telemetry.tracers, meter_provider=telemetry.meters, excluded_urls="health"
     )

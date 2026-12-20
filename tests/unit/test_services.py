@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
+from sqlite3 import IntegrityError
 from threading import Event
 
 import pytest
@@ -24,6 +26,7 @@ import run_alerts
 import run_stack
 from shop import checkout, defects, payments, shipping
 from shop.order_queue import OrderQueue
+from shop.order_store import OrderStore
 from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
@@ -73,6 +76,7 @@ class ListQueue(OrderQueue):
     """The queue without a server."""
 
     messages: list[dict[str, str]] = field(default_factory=list)
+    shipped: set[str] = field(default_factory=set)
     broken: bool = False
 
     def put(self, message: dict[str, str]) -> None:
@@ -83,11 +87,15 @@ class ListQueue(OrderQueue):
     def take(self) -> tuple[str, dict[str, str]] | None:
         return ("1-0", self.messages[0]) if self.messages else None
 
-    def done(self, message_id: str) -> None:
-        self.messages.pop(0)
+    def already_shipped(self, order_id: str) -> bool:
+        return order_id in self.shipped
 
-    def waiting(self) -> int | None:
-        return None if self.broken else len(self.messages)
+    def done(self, message_id: str, order_id: str) -> None:
+        self.messages.pop(0)
+        self.shipped.add(order_id)
+
+    def waiting(self) -> int:
+        return len(self.messages)
 
 
 @pytest.fixture
@@ -101,8 +109,13 @@ def recorder() -> Recorder:
 
 
 @pytest.fixture
-def app(recorder: Recorder, queue: ListQueue) -> Iterator[Flask]:
-    yield checkout.create_app(recorder.telemetry, queue)
+def store(tmp_path: Path) -> OrderStore:
+    return OrderStore(tmp_path / "orders.db")
+
+
+@pytest.fixture
+def app(recorder: Recorder, queue: ListQueue, store: OrderStore) -> Iterator[Flask]:
+    yield checkout.create_app(recorder.telemetry, queue, store)
     # The requests library is patched process-wide, so the next app needs a clean start
     RequestsInstrumentor().uninstrument()
 
@@ -174,24 +187,43 @@ def test_invalid_orders_are_rejected_without_a_payment(app: Flask, recorder: Rec
     assert [span.name for span in recorder.spans.get_finished_spans()] == ["POST /orders"]
 
 
+def ship_everything(queue: ListQueue) -> Recorder:
+    """Told to stop before it has started: shipping works through the queue all the same."""
+    receiver, stopping = Recorder.create("shipping"), Event()
+    stopping.set()
+    shipping.work(queue, ShippingSignals(receiver.telemetry), stopping)
+    return receiver
+
+
 def test_shipping_continues_the_trace_of_the_order(
     app: Flask, recorder: Recorder, queue: ListQueue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answer_with(monkeypatch, 200)
     order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    # The relay works in the background. After the stop it is done, so nothing has to be waited for
+    app.extensions["relay"].stop()
     assert [message["order_id"] for message in queue.messages] == [order_id]
 
-    # Told to stop before it has started: the waiting order is shipped all the same
-    receiver, stopping = Recorder.create("shipping"), Event()
-    stopping.set()
-    shipping.work(queue, ShippingSignals(receiver.telemetry), stopping)
+    receiver = ship_everything(queue)
 
-    sent = next(span for span in recorder.spans.get_finished_spans() if span.name == "send paid-orders")
+    spans = {span.name: span for span in recorder.spans.get_finished_spans()}
+    sent, request = spans["send paid-orders"], spans["POST /orders"]
+    assert (sent.context.trace_id, sent.parent.span_id) == (request.context.trace_id, request.context.span_id)
     (processed,) = receiver.spans.get_finished_spans()
     assert (processed.context.trace_id, processed.parent.span_id) == (sent.context.trace_id, sent.context.span_id)
     (log,) = receiver.logs.get_finished_logs()
     assert log.log_record.span_id == processed.context.span_id
     assert queue.messages == []
+
+
+def test_a_repeated_message_ships_the_order_once(queue: ListQueue) -> None:
+    queue.messages = [{"order_id": "o1"}, {"order_id": "o1"}]
+    receiver = ship_everything(queue)
+    assert receiver.values("shop.shipments") == [1]
+    assert [log.log_record.body for log in receiver.logs.get_finished_logs()] == [
+        "order shipped",
+        "order was already shipped",
+    ]
 
 
 @pytest.mark.parametrize(("payment", "waiting"), [(200, 1), (402, 0), (503, 0)])
@@ -200,23 +232,55 @@ def test_only_paid_orders_wait_for_shipping(
 ) -> None:
     answer_with(monkeypatch, payment)
     app.test_client().post("/orders", json=ORDER)
+    app.extensions["relay"].stop()
     assert recorder.values("shop.shipping.waiting") == [waiting]
 
 
-def test_a_queue_outage_does_not_undo_a_paid_order(
-    app: Flask, recorder: Recorder, queue: ListQueue, monkeypatch: pytest.MonkeyPatch
+def test_an_order_survives_a_queue_outage_and_a_restart(
+    app: Flask, recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answer_with(monkeypatch, 200)
     queue.broken = True
-    assert app.test_client().post("/orders", json=ORDER).status_code == 201
-    sent = next(span for span in recorder.spans.get_finished_spans() if span.name == "send paid-orders")
-    assert sent.status.status_code.name == "ERROR"
-    assert recorder.values("shop.shipping.waiting") == []
+    response = app.test_client().post("/orders", json=ORDER)
+    app.extensions["relay"].stop()
+
+    assert response.status_code == 201
+    attempts = [span for span in recorder.spans.get_finished_spans() if span.name == "send paid-orders"]
+    assert {span.status.status_code.name for span in attempts} == {"ERROR"}
+    # The order counts as waiting although the queue does not answer
+    assert recorder.values("shop.shipping.waiting") == [1]
+
+    queue.broken = False
+    RequestsInstrumentor().uninstrument()
+    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path))
+    restarted.extensions["relay"].stop()
+    assert [message["order_id"] for message in queue.messages] == [response.get_json()["order_id"]]
+    assert store.unsent() == 0
 
 
-def test_queue_length_is_unknown_when_the_server_is_gone() -> None:
-    """Not 0, which would mean that all orders are shipped. Nothing listens on port 9."""
-    assert OrderQueue.connect("redis://127.0.0.1:9").waiting() is None
+def test_an_order_and_its_message_are_saved_together(store: OrderStore) -> None:
+    store.save_paid("o1", 1250, {"order_id": "o1"})
+    with pytest.raises(IntegrityError):
+        store.save_paid("o1", 1250, {"order_id": "o1"})
+    assert store.unsent() == 1
+
+
+def test_shipping_stops_when_the_queue_is_down() -> None:
+    """Otherwise the container would have to be killed, and its last telemetry would be lost."""
+    stopping = Event()
+    stopping.set()
+    queue = OrderQueue.connect("redis://127.0.0.1:9")
+    shipping.work(queue, ShippingSignals(Recorder.create("shipping").telemetry), stopping)
+
+
+def test_waiting_orders_still_count_when_the_queue_goes_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the alert would say that the problem is over, in the middle of the outage."""
+    queue = OrderQueue.connect("redis://127.0.0.1:9")
+    assert queue.waiting() == 0
+    with monkeypatch.context() as reachable:
+        reachable.setattr(queue.client, "xlen", lambda stream: 3)
+        assert queue.waiting() == 3
+    assert queue.waiting() == 3
 
 
 def test_health_checks_leave_no_telemetry(app: Flask, recorder: Recorder) -> None:

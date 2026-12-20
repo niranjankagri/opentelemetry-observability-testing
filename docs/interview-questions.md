@@ -141,4 +141,15 @@ everything is done, and the test can read.
 ### 26. How do you notice that a background service is down?
 
 Not from its own metrics, because it sends none, and not from errors, because there are none. The side that fills the
-queue reports its length. An alert fires when orders wait for more than 30 seconds.
+queue reports how many orders wait. An alert fires when that lasts longer than 30 seconds.
+
+### 27. What is the outbox pattern, and how do you test it?
+
+The order and the message about it are saved in one database transaction, and a background job sends the message later. So
+a queue outage cannot lose an order. My test stops the queue, pays for an order, restarts the checkout and starts the
+queue again. The order must be shipped, in the same trace.
+
+### 28. Why can a message arrive twice, and what do you do about it?
+
+The sender may crash after sending and before noting it. Then it sends again, because losing the order would be worse. The
+receiver must recognise the repeat. My test sends the message a second time and expects one shipment.

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import redis
 
 STREAM = "paid-orders"
 GROUP = "shipping"
+# How long shipping recognises a message that comes twice
+REMEMBER_SECONDS = 7 * 24 * 3600
 
 Message = dict[str, str]
 
@@ -17,6 +21,7 @@ class OrderQueue:
         self.client = client
         # Messages that were taken but not finished before a restart come first
         self.unfinished_first = True
+        self.last_length = 0
 
     @classmethod
     def connect(cls, url: str) -> OrderQueue:
@@ -46,15 +51,19 @@ class OrderQueue:
             return self.take()
         return None
 
-    def done(self, message_id: str) -> None:
-        with self.client.pipeline() as both:
-            both.xack(STREAM, GROUP, message_id)
-            both.xdel(STREAM, message_id)
-            both.execute()
+    def already_shipped(self, order_id: str) -> bool:
+        return bool(self.client.exists(f"shipped:{order_id}"))
 
-    def waiting(self) -> int | None:
-        """How many orders are not shipped yet; None when the queue does not answer."""
-        try:
-            return self.client.xlen(STREAM)
-        except redis.RedisError:
-            return None
+    def done(self, message_id: str, order_id: str) -> None:
+        """Confirms the message and remembers the order, all in one step."""
+        with self.client.pipeline() as together:
+            together.set(f"shipped:{order_id}", 1, ex=REMEMBER_SECONDS)
+            together.xack(STREAM, GROUP, message_id)
+            together.xdel(STREAM, message_id)
+            together.execute()
+
+    def waiting(self) -> int:
+        """How many messages are not done yet. During an outage the last known number, because nothing is shipped."""
+        with suppress(redis.RedisError):
+            self.last_length = self.client.xlen(STREAM)
+        return self.last_length

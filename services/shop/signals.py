@@ -78,24 +78,27 @@ class CheckoutSignals:
         span.set_status(Status(StatusCode.ERROR, error))
 
     @contextmanager
-    def sending(self, order: Order) -> Iterator[dict[str, str]]:
-        """The span around handing the order to shipping. Yields the fields that carry the trace in the message."""
-        attributes = {**QUEUE, "messaging.operation.type": "send", ORDER_ID: order.id}
-        with self.tracer.start_as_current_span("send paid-orders", kind=SpanKind.PRODUCER, attributes=attributes):
+    def sending(self, message: dict[str, str]) -> Iterator[dict[str, str]]:
+        """The span around one attempt to send a message of the outbox. It continues the trace that was saved with the
+        order, because the request is over by now. Yields the fields that carry the trace on to shipping.
+        """
+        attributes = {**QUEUE, "messaging.operation.type": "send", ORDER_ID: message["order_id"]}
+        with self.tracer.start_as_current_span(
+            "send paid-orders", propagate.extract(message), SpanKind.PRODUCER, attributes
+        ):
             yield self.trace_fields()
 
     def trace_fields(self) -> dict[str, str]:
-        """HTTP libraries add the traceparent header by themselves. A message only gets what we put into it."""
+        """HTTP libraries add the traceparent header by themselves. A row or a message only gets what we put into it."""
         fields: dict[str, str] = {}
         propagate.inject(fields)
         return fields
 
-    def watch_queue(self, waiting: Callable[[], int | None]) -> None:
-        """Reports the queue length from this side, because a shipping service that is down cannot report anything."""
+    def watch_waiting(self, waiting: Callable[[], int]) -> None:
+        """Reports the waiting orders from this side, because a shipping service that is down cannot report anything."""
 
         def observe(_: CallbackOptions) -> Iterable[Observation]:
-            length = waiting()
-            return [] if length is None else [Observation(length)]
+            return [Observation(waiting())]
 
         self.meter.create_observable_gauge(
             "shop.shipping.waiting", [observe], unit="{order}", description="Paid orders that are not shipped yet"
@@ -167,3 +170,6 @@ class ShippingSignals:
     def shipped(self, order_id: str) -> None:
         self.shipments.add(1)
         self.logger.info("order shipped", extra={ORDER_ID: order_id})
+
+    def repeated(self, order_id: str) -> None:
+        self.logger.info("order was already shipped", extra={ORDER_ID: order_id})

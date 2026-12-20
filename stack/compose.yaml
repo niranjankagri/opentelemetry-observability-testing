@@ -24,6 +24,8 @@ services:
     environment:
       <<: *telemetry
       ORDER_QUEUE_URL: redis://queue:6379
+      # In the container, so it survives a restart but not the end of the run
+      ORDER_STORE_PATH: /tmp/orders.db
       PAYMENTS_URL: http://payments:8080
       PAYMENTS_TIMEOUT_SECONDS: "1"
       TELEMETRY_DEFECT: ${TELEMETRY_DEFECT:-}
@@ -48,8 +50,8 @@ services:
 
   queue:
     image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
-    # Nothing is kept on disk: every run starts with an empty queue
-    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    # Accepted messages are written to disk, so they survive a restart. The volume ends with the run
+    command: ["valkey-server", "--save", "", "--appendonly", "yes", "--appendfsync", "always"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 1s

@@ -10,5 +10,5 @@ control_socket_disable = True
 
 
 def worker_exit(server, worker):  # type: ignore[no-untyped-def]
-    """Flushes the telemetry when the container stops. Runs in the worker, where the exporters live."""
-    worker.app.wsgi().extensions["telemetry"].shutdown()
+    """Sends what is left, orders and telemetry, when the container stops. Runs in the worker, where both live."""
+    worker.app.wsgi().extensions["shutdown"]()

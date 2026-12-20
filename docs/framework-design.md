@@ -12,8 +12,14 @@ slow, and a missing signal always costs the full wait. Here the services are sto
 backend queries poll, because arrival there is asynchronous; they stop as soon as everything is there.
 
 **Work in the background is no exception.** The services are stopped in the direction of the data: first the checkout, then
-shipping. When shipping is told to stop, it empties the queue first. So "stopped" also means "everything is done", and the
-test needs no waiting time for the queue either.
+shipping. The checkout sends what is left in its outbox before it ends, and shipping empties the queue before it ends. So
+"stopped" also means "everything is done", and the test needs no waiting time for the queue either.
+
+**The trace is saved with the order.** The request is over when the relay sends the message, perhaps minutes later. So the
+outbox keeps the `traceparent` next to the order, and the relay continues that trace.
+
+**At least once, plus recognising repeats.** A message is deleted from the outbox after it was sent, never before. A crash
+in between sends it twice. Losing an order is worse than a repeated message, and shipping can recognise a repeat.
 
 **The trace travels inside the message.** For HTTP the instrumentation adds the `traceparent` header by itself. A message
 only carries what the code puts into it, so this is where a trace is lost most easily. The contract asks for the span of
@@ -125,6 +131,9 @@ cannot switch a rule off.
 
 ## Found while building it
 
+- With the queue down, its length is unknown. The first version reported nothing then, so the alert stayed silent in
+  exactly the incident it is made for. Now the messages in the outbox count as waiting too, and the
+  last known length of the queue stays valid during the outage.
 - Prometheus sends a firing alert again only after a minute. In one run it was 73 ms faster than Alertmanager at the
   start, and the first alert was lost for that minute. Prometheus now waits for Alertmanager. In production this means:
   after a restart of Alertmanager an alert can be up to a minute late.

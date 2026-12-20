@@ -25,7 +25,7 @@ class MissingMetric(CheckoutSignals):
 
 
 class LostQueueContext(CheckoutSignals):
-    """Forgets to put the trace into the message: shipping starts a new trace that belongs to no order."""
+    """Saves and sends the message without the trace: shipping works, but in a trace that belongs to no order."""
 
     def trace_fields(self) -> dict[str, str]:
         return {}
