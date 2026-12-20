@@ -1,0 +1,13 @@
+# Added on top of collector.yaml in the run with real backends: the same data also goes to Jaeger, Prometheus and Loki.
+exporters:
+  otlp_http/jaeger:
+    endpoint: http://jaeger:4318
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+service:
+  pipelines:
+    traces: {receivers: [otlp], exporters: [file, otlp_http/jaeger]}
+    metrics: {receivers: [otlp], exporters: [file, otlp_http/prometheus]}
+    logs: {receivers: [otlp], exporters: [file, otlp_http/loki]}

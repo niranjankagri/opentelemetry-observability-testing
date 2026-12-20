@@ -1,0 +1,88 @@
+# Two jobs: the code on its own, then the real stack. The stack job runs the user journeys against the services,
+# passes the healthy telemetry, and must block every deliberately broken variant.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, so a change outside this repository (a runner image, Docker) shows up without a commit
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
+concurrency:
+  # Per event: a scheduled run and a push run on main never cancel each other
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, types and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            services/requirements.txt
+      - run: pip install -e ".[dev]" -r services/requirements.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -m "not stack" --cov --cov-report=term --junitxml=reports/junit-unit.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: junit-unit
+          # A re-run replaces the artifact of the earlier attempt
+          overwrite: true
+          path: reports/junit-unit.xml
+
+  telemetry:
+    name: Telemetry gate on the running services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+
+      - name: Run the journeys on the healthy services and on every broken variant
+        run: python scripts/run_stack.py --all
+
+      - name: Gate on the healthy services (must pass)
+        run: telemetrycheck reports/healthy --title "Healthy services"
+
+      - name: Gate on the broken variants (must be blocked)
+        run: |
+          for run in reports/*/; do
+            variant=$(basename "$run")
+            [ "$variant" = healthy ] && continue
+            code=0
+            telemetrycheck "$run" --title "$variant (expected to be blocked)" || code=$?
+            # 2 would mean the gate could not judge, which is not a detection
+            if [ "$code" -ne 1 ]; then
+              echo "::error::$variant: expected exit code 1, got $code"
+              exit 1
+            fi
+          done
+
+      - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki)
+        run: pytest tests/stack -v --junitxml=reports/junit-stack.xml
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: telemetry-runs
+          overwrite: true
+          path: reports/

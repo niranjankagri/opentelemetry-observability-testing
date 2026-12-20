@@ -1,0 +1,59 @@
+# The services and the Collector; the profile "backends" adds Jaeger, Prometheus and Loki.
+# scripts/run_stack.py starts one Compose project per variant, so host ports are chosen by Docker.
+x-service: &service
+  image: telemetry-shop:local
+  depends_on: [collector]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/health', timeout=2)"]
+    interval: 1s
+    timeout: 3s
+    retries: 60
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+  # The stable HTTP attribute names (http.request.method, http.response.status_code)
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  OTEL_BSP_SCHEDULE_DELAY: "200"
+  OTEL_BLRP_SCHEDULE_DELAY: "200"
+  OTEL_METRIC_EXPORT_INTERVAL: "1000"
+
+services:
+  checkout:
+    <<: *service
+    environment:
+      <<: *telemetry
+      PAYMENTS_URL: http://payments:8080
+      PAYMENTS_TIMEOUT_SECONDS: "1"
+      TELEMETRY_DEFECT: ${TELEMETRY_DEFECT:-}
+    ports: ["127.0.0.1::8080"]
+
+  payments:
+    <<: *service
+    command: ["gunicorn", "shop.payments:create_app()"]
+    environment:
+      <<: *telemetry
+      SLOW_PAYMENT_SECONDS: "3"
+      OTEL_PROPAGATORS: ${PAYMENTS_PROPAGATORS:-tracecontext,baggage}
+
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    user: ${COLLECTOR_USER:-10001}
+    command: ${COLLECTOR_ARGS:---config=/etc/otel/collector.yaml}
+    volumes:
+      - ./:/etc/otel:ro
+      - ${TELEMETRY_DIR:?set by scripts/run_stack.py}:/telemetry
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    profiles: [backends]
+    ports: ["127.0.0.1::16686"]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    profiles: [backends]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-otlp-receiver"]
+    ports: ["127.0.0.1::9090"]
+
+  loki:
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    profiles: [backends]
+    ports: ["127.0.0.1::3100"]

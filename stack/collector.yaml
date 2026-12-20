@@ -1,0 +1,18 @@
+# Receives everything the services send and writes it, unchanged, to one file: the evidence the gate reads.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  file:
+    path: /telemetry/telemetry.jsonl
+    flush_interval: 200ms
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces: {receivers: [otlp], exporters: [file]}
+    metrics: {receivers: [otlp], exporters: [file]}
+    logs: {receivers: [otlp], exporters: [file]}

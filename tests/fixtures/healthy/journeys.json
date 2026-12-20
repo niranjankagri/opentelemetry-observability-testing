@@ -1,0 +1,32 @@
+[
+  {
+    "name": "paid order",
+    "trace_id": "a797380b380918d44728b87f9b7bbe41",
+    "span_id": "08e9f53cfff3e8ff",
+    "status": 201
+  },
+  {
+    "name": "declined card",
+    "trace_id": "218286af66a3a8c71e8f07e6d5be9287",
+    "span_id": "5c7991a085897c6a",
+    "status": 402
+  },
+  {
+    "name": "payment timeout",
+    "trace_id": "a2617d456e4f51e14761e1bc9de56c16",
+    "span_id": "a5e0a8444713c0d9",
+    "status": 504
+  },
+  {
+    "name": "payment outage",
+    "trace_id": "917571d8b10d785c1d9c9aaaea28c347",
+    "span_id": "ee37261963418e63",
+    "status": 502
+  },
+  {
+    "name": "invalid order",
+    "trace_id": "b171434a86f41b63c4d0dba2ef6ad5c8",
+    "span_id": "52ae7392adaaab26",
+    "status": 400
+  }
+]

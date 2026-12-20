@@ -1,0 +1,14 @@
+"""Gunicorn settings for both services."""
+
+bind = "0.0.0.0:8080"
+# One worker, so each service reports one metric stream; threads let a slow payment wait without blocking others
+workers = 1
+threads = 8
+graceful_timeout = 15
+# Not used here, and the container user has no home folder to create it in
+control_socket_disable = True
+
+
+def worker_exit(server, worker):  # type: ignore[no-untyped-def]
+    """Flushes the telemetry when the container stops. Runs in the worker, where the exporters live."""
+    worker.app.wsgi().extensions["telemetry"].shutdown()

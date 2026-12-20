@@ -1,0 +1,45 @@
+[project]
+name = "opentelemetry-observability-testing"
+version = "1.0.0"
+description = "Tests whether a service's telemetry is correct: traces, metrics and correlated logs per user journey, and no sensitive data"
+requires-python = ">=3.13"
+license = "MIT"
+# The gate uses only the standard library. The services have their own pinned dependencies in services/requirements.txt.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "pytest-cov==7.1.0", "ruff==0.17.8", "mypy==2.5.0"]
+
+[project.scripts]
+telemetrycheck = "telemetrycheck.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "services", "scripts"]
+addopts = "-ra --strict-markers"
+markers = ["stack: checks the runs that scripts/run_stack.py --all captured in reports/"]
+
+[tool.coverage.run]
+source = ["telemetrycheck", "shop"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.ruff]
+line-length = 120
+src = ["src", "services", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+files = ["src"]
+strict = true

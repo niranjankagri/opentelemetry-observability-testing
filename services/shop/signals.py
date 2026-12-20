@@ -1,0 +1,95 @@
+"""Every custom signal the two services emit, in one place.
+
+The services call these methods and contain no telemetry code of their own. The deliberately broken variants in
+defects.py override single methods, so the business code is identical in every variant.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from opentelemetry.trace import Span, Status, StatusCode
+
+from shop.telemetry import Telemetry
+
+ORDER_ID = "shop.order.id"
+ORDER_OUTCOME = "shop.order.outcome"
+PAYMENT_OUTCOME = "shop.payment.outcome"
+
+
+@dataclass(frozen=True)
+class Order:
+    """A validated order. It holds personal data (email, card), which must never reach the telemetry."""
+
+    id: str
+    amount_cents: int
+    email: str
+    card: str
+
+
+class CheckoutSignals:
+    """Spans, metrics and logs of the checkout service."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        self.tracer = telemetry.tracers.get_tracer("shop.checkout")
+        meter = telemetry.meters.get_meter("shop.checkout")
+        self.orders = meter.create_counter("shop.orders", unit="{order}", description="Orders by final outcome")
+        self.duration = meter.create_histogram(
+            "shop.checkout.duration", unit="s", description="Time to finish an order"
+        )
+        self.logger = telemetry.logger()
+
+    @contextmanager
+    def charging(self, order: Order) -> Iterator[Span]:
+        """The span around the payment call."""
+        with self.tracer.start_as_current_span("checkout.charge", attributes={ORDER_ID: order.id}) as span:
+            yield span
+
+    def charge_failed(self, span: Span, error: str) -> None:
+        """Marks the payment call as failed, with the reason as the standard error.type attribute."""
+        span.set_attribute("error.type", error)
+        span.set_status(Status(StatusCode.ERROR, error))
+
+    def finished(self, outcome: str, seconds: float, order: Order | None) -> None:
+        """Counts the order and logs its outcome. `order` is None when the request was rejected as invalid."""
+        self.count(outcome, seconds, order)
+        failed = outcome.startswith("payment_")
+        level = logging.ERROR if failed else logging.INFO if outcome == "paid" else logging.WARNING
+        self.log(level, outcome, order)
+
+    def count(self, outcome: str, seconds: float, order: Order | None) -> None:
+        self.orders.add(1, {ORDER_OUTCOME: outcome})
+        self.duration.record(seconds, {ORDER_OUTCOME: outcome})
+
+    def log(self, level: int, outcome: str, order: Order | None) -> None:
+        self.logger.log(
+            level, "order finished", extra={ORDER_OUTCOME: outcome, **({ORDER_ID: order.id} if order else {})}
+        )
+
+
+class PaymentSignals:
+    """Spans, metrics and logs of the payments service."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        self.tracer = telemetry.tracers.get_tracer("shop.payments")
+        meter = telemetry.meters.get_meter("shop.payments")
+        self.payments = meter.create_counter("shop.payments", unit="{payment}", description="Payments by outcome")
+        self.logger = telemetry.logger()
+
+    @contextmanager
+    def authorizing(self, order_id: str) -> Iterator[Span]:
+        """The span around the authorization."""
+        with self.tracer.start_as_current_span("payments.authorize", attributes={ORDER_ID: order_id}) as span:
+            yield span
+
+    def finished(self, span: Span, order_id: str, outcome: str) -> None:
+        """Records the outcome on the span, the counter and the log. Only an outage is an error; a decline is not."""
+        span.set_attribute(PAYMENT_OUTCOME, outcome)
+        if outcome == "unavailable":
+            span.set_status(Status(StatusCode.ERROR, outcome))
+        self.payments.add(1, {PAYMENT_OUTCOME: outcome})
+        level = logging.ERROR if outcome == "unavailable" else logging.INFO
+        self.logger.log(level, "payment finished", extra={ORDER_ID: order_id, PAYMENT_OUTCOME: outcome})

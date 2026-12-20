@@ -1,0 +1,69 @@
+# Interview questions
+
+Questions this project can answer with running code.
+
+### 1. Why test telemetry at all?
+
+Because nobody notices that it is broken until an incident, when it is needed. A lost trace context or an uncounted
+error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all six broken variants
+answer every request correctly.
+
+### 2. What are traces, metrics and logs each good for?
+
+A metric says that something is wrong and how often. A trace says where in the chain. A log says what exactly happened
+at one point. They are worth most together, which is why the gate checks the link: every log must carry the trace id
+and the id of the span it was written in.
+
+### 3. How does a trace continue from one service to the next?
+
+The caller sends a `traceparent` header with the trace id and its span id. The receiver reads it and makes its own span
+a child of that span. If one service ignores the header, the trace splits in two. The `lost-context` variant does that,
+and the gate reports missing spans in the journey and stray ones elsewhere.
+
+### 4. How do you avoid flaky tests when telemetry is sent in the background?
+
+By not guessing a waiting time. The services are stopped before the data is read, and they flush on shutdown. What is
+missing afterwards was never sent.
+
+### 5. How do you know the gate itself works?
+
+Each rule has a unit test that changes one thing in a recorded healthy run. Six broken variants of the real services
+must be blocked for exactly their own reason. CI also insists on exit code 1: code 2 means the gate could not judge.
+
+### 6. What is high cardinality, and why is it a defect?
+
+Every combination of attribute values on a metric is its own time series. An order id creates one per order, which
+makes the metrics backend slow and expensive. Such an id belongs on the span or the log. The contract lists the
+allowed attributes of each metric.
+
+### 7. How do you keep personal data out of telemetry?
+
+First by not putting it there: all custom signals are in one file that is easy to review. Then by checking: forbidden
+attribute names, and detectors on every value in all signals, including span events and resource attributes. A
+redaction step in the Collector is a useful second line, but it would hide the mistake from this check.
+
+### 8. Why does the card detector use a check digit?
+
+Telemetry is full of long numbers such as timestamps. The Luhn check removes most false alarms, and a gate with many
+false alarms gets switched off.
+
+### 9. Is a declined card an error?
+
+Not for the service: it did its job. The server span stays unset and the log is a warning. A timeout or an outage is an
+error. If both look the same, an alert on the error rate fires whenever customers mistype a card number.
+
+### 10. What did the timeout journey show?
+
+The checkout answers 504 after one second, while the payments service authorizes the card two seconds later. The
+customer may pay for an order that failed. The fix would be an idempotency key and a cancellation or reconciliation;
+the telemetry test makes sure the case can be seen.
+
+### 11. Why a Collector instead of exporting straight to the backends?
+
+The services know one address and one protocol. Where the data goes is configuration. Here the same data goes to a file
+for the gate and to three backends without a change in the services.
+
+### 12. What would you do differently in production?
+
+Sample traces, but keep all that contain errors. Run this check in the pipeline, and watch the Collector's own metrics
+for refused or dropped data. Add tests for alert rules, for example with `promtool`.

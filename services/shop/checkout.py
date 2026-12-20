@@ -1,0 +1,80 @@
+"""The checkout service: validates an order, charges it through the payments service and answers with the outcome."""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+
+import requests
+from flask import Flask, request
+from flask.typing import ResponseReturnValue
+from opentelemetry.instrumentation.flask import FlaskInstrumentor
+from opentelemetry.instrumentation.requests import RequestsInstrumentor
+
+from shop import defects
+from shop.signals import CheckoutSignals, Order
+from shop.telemetry import Telemetry
+
+PRICE_CENTS = 1_250
+
+# What the customer gets for each outcome
+STATUS = {"paid": 201, "declined": 402, "rejected": 400, "payment_timeout": 504, "payment_unavailable": 502}
+
+
+def create_app(telemetry: Telemetry | None = None, signals: CheckoutSignals | None = None) -> Flask:
+    """Builds the service. Tests pass their own telemetry; the container uses OTLP."""
+    telemetry = telemetry or Telemetry.otlp("checkout")
+    signals = signals or defects.checkout_signals(os.environ.get("TELEMETRY_DEFECT", ""))(telemetry)
+    payments_url = os.environ.get("PAYMENTS_URL", "http://localhost:8081")
+    timeout = float(os.environ.get("PAYMENTS_TIMEOUT_SECONDS", "1"))
+
+    app = Flask("checkout")
+    app.extensions["telemetry"] = telemetry
+    FlaskInstrumentor().instrument_app(
+        app, tracer_provider=telemetry.tracers, meter_provider=telemetry.meters, excluded_urls="health"
+    )
+    RequestsInstrumentor().instrument(tracer_provider=telemetry.tracers, meter_provider=telemetry.meters)
+
+    @app.get("/health")
+    def health() -> ResponseReturnValue:
+        return {"status": "up"}
+
+    @app.post("/orders")
+    def place_order() -> ResponseReturnValue:
+        started = time.perf_counter()
+        order = parse_order(request.get_json(silent=True))
+        outcome = charge(order) if order else "rejected"
+        signals.finished(outcome, time.perf_counter() - started, order)
+        return {"outcome": outcome, "order_id": order.id if order else None}, STATUS[outcome]
+
+    def charge(order: Order) -> str:
+        with signals.charging(order) as span:
+            body = {"order_id": order.id, "amount_cents": order.amount_cents, "card": order.card}
+            try:
+                response = requests.post(f"{payments_url}/payments", json=body, timeout=timeout)
+            except requests.Timeout:
+                signals.charge_failed(span, "timeout")
+                return "payment_timeout"
+            except requests.ConnectionError:
+                signals.charge_failed(span, "connection")
+                return "payment_unavailable"
+            if response.status_code >= 500:
+                signals.charge_failed(span, str(response.status_code))
+                return "payment_unavailable"
+            return "paid" if response.ok else "declined"
+
+    return app
+
+
+def parse_order(body: object) -> Order | None:
+    """A valid order, or None when a field is missing or wrong."""
+    if not isinstance(body, dict):
+        return None
+    quantity, email, card = body.get("quantity"), body.get("email"), body.get("card")
+    # bool is an int in Python: without the type check, "quantity": true would order one item
+    if type(quantity) is not int or not 1 <= quantity <= 10:
+        return None
+    if not isinstance(email, str) or "@" not in email or not isinstance(card, str) or not card.isdigit():
+        return None
+    return Order(uuid.uuid4().hex, quantity * PRICE_CENTS, email, card)

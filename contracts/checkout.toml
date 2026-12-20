@@ -1,0 +1,366 @@
+# What the services must report for each user journey. The gate compares this file with the telemetry of a real run.
+#
+# span.parent is the span that must be the direct parent, written as "service: span name".
+# "caller" means the test itself, which starts every trace.
+# Every [[journey.metric]] entry means: this journey adds exactly one to that series.
+
+# Personal data must not appear in any attribute, log message, span name or event, from any service.
+[sensitive]
+forbidden_keys = ["*email*", "*password*", "*card*", "*authorization*"]
+detectors = ["card-number", "email-address", "bearer-token"]
+
+# The only attributes each metric may have. Anything else (an order id, say) creates a new time series per value.
+[[metric]]
+service = "checkout"
+name = "shop.orders"
+unit = "{order}"
+attributes = ["shop.order.outcome"]
+
+[[metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+unit = "s"
+attributes = ["shop.order.outcome"]
+
+[[metric]]
+service = "payments"
+name = "shop.payments"
+unit = "{payment}"
+attributes = ["shop.payment.outcome"]
+
+
+# Everything works: one trace through both services, nothing marked as an error.
+[[journey]]
+name = "paid order"
+request = { quantity = 2, email = "customer@example.com", card = "4242424242424242" }
+expect_status = 201
+
+[[journey.span]]
+service = "checkout"
+name = "POST /orders"
+kind = "SERVER"
+parent = "caller"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.charge"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+
+[[journey.span]]
+service = "checkout"
+name = "POST"
+kind = "CLIENT"
+parent = "checkout: checkout.charge"
+status = "UNSET"
+attributes = { "http.response.status_code" = 200 }
+
+[[journey.span]]
+service = "payments"
+name = "POST /payments"
+kind = "SERVER"
+parent = "checkout: POST"
+status = "UNSET"
+attributes = { "http.response.status_code" = 200 }
+
+[[journey.span]]
+service = "payments"
+name = "payments.authorize"
+kind = "INTERNAL"
+parent = "payments: POST /payments"
+status = "UNSET"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.orders"
+attributes = { "shop.order.outcome" = "paid" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+attributes = { "shop.order.outcome" = "paid" }
+
+[[journey.metric]]
+service = "payments"
+name = "shop.payments"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+[[journey.log]]
+service = "checkout"
+body = "order finished"
+severity = "INFO"
+span = "checkout: POST /orders"
+attributes = { "shop.order.outcome" = "paid" }
+
+[[journey.log]]
+service = "payments"
+body = "payment finished"
+severity = "INFO"
+span = "payments: payments.authorize"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+
+# A business outcome, not a failure: no server span is an error. The client span is, because the HTTP
+# conventions treat every 4xx as an error on the calling side.
+[[journey]]
+name = "declined card"
+request = { quantity = 1, email = "customer@example.com", card = "4000000000000002" }
+expect_status = 402
+
+[[journey.span]]
+service = "checkout"
+name = "POST /orders"
+kind = "SERVER"
+parent = "caller"
+status = "UNSET"
+attributes = { "http.response.status_code" = 402 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.charge"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+
+[[journey.span]]
+service = "checkout"
+name = "POST"
+kind = "CLIENT"
+parent = "checkout: checkout.charge"
+status = "ERROR"
+attributes = { "http.response.status_code" = 402 }
+
+[[journey.span]]
+service = "payments"
+name = "POST /payments"
+kind = "SERVER"
+parent = "checkout: POST"
+status = "UNSET"
+attributes = { "http.response.status_code" = 402 }
+
+[[journey.span]]
+service = "payments"
+name = "payments.authorize"
+kind = "INTERNAL"
+parent = "payments: POST /payments"
+status = "UNSET"
+attributes = { "shop.payment.outcome" = "declined" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.orders"
+attributes = { "shop.order.outcome" = "declined" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+attributes = { "shop.order.outcome" = "declined" }
+
+[[journey.metric]]
+service = "payments"
+name = "shop.payments"
+attributes = { "shop.payment.outcome" = "declined" }
+
+[[journey.log]]
+service = "checkout"
+body = "order finished"
+severity = "WARN"
+span = "checkout: POST /orders"
+attributes = { "shop.order.outcome" = "declined" }
+
+[[journey.log]]
+service = "payments"
+body = "payment finished"
+severity = "INFO"
+span = "payments: payments.authorize"
+attributes = { "shop.payment.outcome" = "declined" }
+
+
+# The checkout gives up after one second, but the payments service still authorizes the card. Only the trace shows
+# that both happened, so the contract asks for both.
+[[journey]]
+name = "payment timeout"
+request = { quantity = 1, email = "customer@example.com", card = "4000000000000507" }
+expect_status = 504
+
+[[journey.span]]
+service = "checkout"
+name = "POST /orders"
+kind = "SERVER"
+parent = "caller"
+status = "ERROR"
+attributes = { "http.response.status_code" = 504 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.charge"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "ERROR"
+attributes = { "error.type" = "timeout" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST"
+kind = "CLIENT"
+parent = "checkout: checkout.charge"
+status = "ERROR"
+attributes = { "error.type" = "ReadTimeout" }
+
+[[journey.span]]
+service = "payments"
+name = "POST /payments"
+kind = "SERVER"
+parent = "checkout: POST"
+status = "UNSET"
+attributes = { "http.response.status_code" = 200 }
+
+[[journey.span]]
+service = "payments"
+name = "payments.authorize"
+kind = "INTERNAL"
+parent = "payments: POST /payments"
+status = "UNSET"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.orders"
+attributes = { "shop.order.outcome" = "payment_timeout" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+attributes = { "shop.order.outcome" = "payment_timeout" }
+
+[[journey.metric]]
+service = "payments"
+name = "shop.payments"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+[[journey.log]]
+service = "checkout"
+body = "order finished"
+severity = "ERROR"
+span = "checkout: POST /orders"
+attributes = { "shop.order.outcome" = "payment_timeout" }
+
+[[journey.log]]
+service = "payments"
+body = "payment finished"
+severity = "INFO"
+span = "payments: payments.authorize"
+attributes = { "shop.payment.outcome" = "authorized" }
+
+
+# The payments service answers 503: the error must be visible on every step of the trace.
+[[journey]]
+name = "payment outage"
+request = { quantity = 1, email = "customer@example.com", card = "4000000000000606" }
+expect_status = 502
+
+[[journey.span]]
+service = "checkout"
+name = "POST /orders"
+kind = "SERVER"
+parent = "caller"
+status = "ERROR"
+attributes = { "http.response.status_code" = 502 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.charge"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "ERROR"
+attributes = { "error.type" = "503" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST"
+kind = "CLIENT"
+parent = "checkout: checkout.charge"
+status = "ERROR"
+attributes = { "http.response.status_code" = 503 }
+
+[[journey.span]]
+service = "payments"
+name = "POST /payments"
+kind = "SERVER"
+parent = "checkout: POST"
+status = "ERROR"
+attributes = { "http.response.status_code" = 503 }
+
+[[journey.span]]
+service = "payments"
+name = "payments.authorize"
+kind = "INTERNAL"
+parent = "payments: POST /payments"
+status = "ERROR"
+attributes = { "shop.payment.outcome" = "unavailable" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.orders"
+attributes = { "shop.order.outcome" = "payment_unavailable" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+attributes = { "shop.order.outcome" = "payment_unavailable" }
+
+[[journey.metric]]
+service = "payments"
+name = "shop.payments"
+attributes = { "shop.payment.outcome" = "unavailable" }
+
+[[journey.log]]
+service = "checkout"
+body = "order finished"
+severity = "ERROR"
+span = "checkout: POST /orders"
+attributes = { "shop.order.outcome" = "payment_unavailable" }
+
+[[journey.log]]
+service = "payments"
+body = "payment finished"
+severity = "ERROR"
+span = "payments: payments.authorize"
+attributes = { "shop.payment.outcome" = "unavailable" }
+
+
+# Rejected before any payment: the payments service must not appear in the trace at all.
+[[journey]]
+name = "invalid order"
+request = { quantity = 0, email = "customer@example.com", card = "4242424242424242" }
+expect_status = 400
+absent_services = ["payments"]
+
+[[journey.span]]
+service = "checkout"
+name = "POST /orders"
+kind = "SERVER"
+parent = "caller"
+status = "UNSET"
+attributes = { "http.response.status_code" = 400 }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.orders"
+attributes = { "shop.order.outcome" = "rejected" }
+
+[[journey.metric]]
+service = "checkout"
+name = "shop.checkout.duration"
+attributes = { "shop.order.outcome" = "rejected" }
+
+[[journey.log]]
+service = "checkout"
+body = "order finished"
+severity = "WARN"
+span = "checkout: POST /orders"
+attributes = { "shop.order.outcome" = "rejected" }

@@ -1,0 +1,118 @@
+# OpenTelemetry observability testing
+
+[![CI](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml/badge.svg)](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml)
+
+Functional tests tell you that a feature works. They do not tell you whether you could find out why it failed at
+three in the morning. This project tests the second part: it runs user journeys against two small services and checks
+that the **traces, metrics and logs** they send are complete, correctly linked and free of personal data. If not, the
+pipeline fails.
+
+![A payment timeout as one trace in Jaeger](docs/images/jaeger-timeout-trace.png)
+
+*The "payment timeout" journey in Jaeger. The checkout gives up after one second, but the payments service goes on and
+authorizes the card two seconds later. The customer sees an error and may still be charged. No single service knows
+that; the trace does, and the contract makes sure it stays visible. (Jaeger writes "Incomplete" because the first
+parent is the test's own span, which is not exported.)*
+
+## What it proves
+
+The same five journeys run against the healthy services and against six variants with one deliberate telemetry defect
+each. **In every variant the services still give the customer the right answer**, so functional tests stay green. The
+gate must block each one, for exactly its own reason:
+
+| Variant | What is broken | Rules that catch it |
+|---|---|---|
+| `healthy` | nothing | none: the gate passes |
+| `lost-context` | the payments service ignores the caller's trace (`OTEL_PROPAGATORS` without `tracecontext`) | `span-missing`, `stray-trace`, `log-missing` |
+| `missing-metric` | orders with a failed payment are not counted | `metric-total` |
+| `swallowed-error` | the failed payment step is not marked as an error | `span-status`, `span-attribute` |
+| `leaked-data` | email address and card number in a log record | `sensitive-data` |
+| `uncorrelated-logs` | logs without a trace id | `log-uncorrelated` |
+| `high-cardinality` | the order id on a metric: a new time series for every order | `metric-attribute` |
+
+## How it works
+
+```text
+ journeys ──► checkout ──► payments          contracts/checkout.toml
+ (own trace id)  │            │                      │
+                 └── OTLP ────┘                      ▼
+                       ▼                        telemetrycheck ──► pass, or blocked with reasons
+                 OpenTelemetry ── telemetry.jsonl ──►┘
+                   Collector
+                       └──► Jaeger, Prometheus, Loki (healthy run: can the data also be found there?)
+```
+
+1. `scripts/run_stack.py` starts the services and a real OpenTelemetry Collector with Docker Compose. Each journey is
+   sent with its own trace id, so its telemetry can be found again.
+2. The services are **stopped before anything is read**. They flush on shutdown, so a missing signal was really never
+   sent. There is no sleep and no retry in the gate.
+3. The Collector writes everything it received, unchanged, to one file. `telemetrycheck` compares that file with the
+   contract.
+
+The contract lists the signals of every journey:
+
+```toml
+[[journey]]
+name = "payment timeout"
+request = { quantity = 1, email = "customer@example.com", card = "4000000000000507" }
+expect_status = 504
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.charge"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "ERROR"
+attributes = { "error.type" = "timeout" }
+```
+
+## Run it
+
+Needs Docker and Python 3.13 or newer.
+
+```bash
+pip install -e ".[dev]" -r services/requirements.txt
+pytest -m "not stack"                        # unit tests, no containers
+python scripts/run_stack.py --all            # all variants, about a minute after the images are pulled
+telemetrycheck reports/healthy               # exit code 0
+telemetrycheck reports/leaked-data           # exit code 1, with the reasons
+pytest tests/stack                           # every variant, plus Jaeger, Prometheus and Loki
+```
+
+`telemetrycheck` returns 0 when the contract is met, 1 when it is not, and 2 when it cannot judge (no telemetry, a
+broken contract, a journey that did not run). "No data" never counts as a pass.
+
+![The gate blocks the variant that leaks personal data](docs/images/gate-leaked-data.png)
+
+The report names the place and the kind of data, never the value: the CI log would otherwise be the next leak.
+
+## Design
+
+| Part | Role |
+|---|---|
+| `services/shop` | The two services. `signals.py` holds every custom signal, so the business code has no telemetry details |
+| `services/shop/defects.py` | The broken variants: subclasses that override one method each (Strategy pattern) |
+| `contracts/checkout.toml` | Journeys and expected signals; a new journey needs no code |
+| `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
+| `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
+| `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
+| `tests/stack` | The captured runs: exact reasons per variant, and what the three backends answered |
+
+More detail: [framework design](docs/framework-design.md), [manual test cases](docs/manual-test-cases.md),
+[interview questions](docs/interview-questions.md).
+
+## Limits
+
+- The contract checks the signals it names. An extra span inside a journey is allowed, so that a library update that
+  adds one does not block a release.
+- The detectors look for card numbers, email addresses and bearer tokens, plus forbidden attribute names. Names,
+  addresses or other free text are not recognised.
+- Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
+  in the pipeline, not there.
+- The backends are only checked for the healthy run and only for "is it there". Dashboards and alert rules are not
+  tested.
+- The services are small stand-ins; the card numbers are public test numbers.
+
+## License
+
+[MIT](LICENSE)

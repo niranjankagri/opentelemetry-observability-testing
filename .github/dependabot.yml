@@ -1,0 +1,21 @@
+# Monthly updates; minor and patch versions together, major versions on their own.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/", "/services"]
+    schedule: {interval: monthly}
+    groups:
+      # The OpenTelemetry packages are released together and only work in matching versions
+      opentelemetry: {patterns: ["opentelemetry-*"]}
+      python: {patterns: ["*"], exclude-patterns: ["opentelemetry-*"], update-types: [minor, patch]}
+  - package-ecosystem: docker
+    directory: /services
+    schedule: {interval: monthly}
+  - package-ecosystem: docker-compose
+    directory: /stack
+    schedule: {interval: monthly}
+    groups:
+      stack: {patterns: ["*"], update-types: [minor, patch]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}

@@ -1,0 +1,71 @@
+"""Deliberately broken telemetry, to prove that the gate catches it. The service itself keeps working in each variant.
+
+The variant is chosen with TELEMETRY_DEFECT. One more variant, lost-context, needs no code: the payments
+service gets OTEL_PROPAGATORS=baggage, a list that forgets "tracecontext", so it ignores the caller's trace.
+"""
+
+from __future__ import annotations
+
+from opentelemetry import context
+from opentelemetry.trace import Span
+
+from shop.signals import ORDER_ID, ORDER_OUTCOME, CheckoutSignals, Order
+
+
+class MissingMetric(CheckoutSignals):
+    """Forgets to count orders whose payment failed: the dashboard shows fewer orders, not more errors."""
+
+    def count(self, outcome: str, seconds: float, order: Order | None) -> None:
+        if not outcome.startswith("payment_"):
+            super().count(outcome, seconds, order)
+
+
+class SwallowedError(CheckoutSignals):
+    """Handles the failed payment but never marks the span, so the trace looks healthy at that step."""
+
+    def charge_failed(self, span: Span, error: str) -> None:
+        pass
+
+
+class LeakedData(CheckoutSignals):
+    """Adds personal data to the log "to make debugging easier"."""
+
+    def log(self, level: int, outcome: str, order: Order | None) -> None:
+        details = {"customer": order.email, "request": f"card={order.card}"} if order else {}
+        self.logger.log(level, "order finished", extra={ORDER_OUTCOME: outcome, **details})
+
+
+class UncorrelatedLogs(CheckoutSignals):
+    """Logs outside the request's context, as a hand-made background thread does."""
+
+    def log(self, level: int, outcome: str, order: Order | None) -> None:
+        token = context.attach(context.Context())
+        try:
+            super().log(level, outcome, order)
+        finally:
+            context.detach(token)
+
+
+class HighCardinality(CheckoutSignals):
+    """Puts the order id on a metric: one new time series for every order."""
+
+    def count(self, outcome: str, seconds: float, order: Order | None) -> None:
+        self.orders.add(1, {ORDER_OUTCOME: outcome, **({ORDER_ID: order.id} if order else {})})
+        self.duration.record(seconds, {ORDER_OUTCOME: outcome})
+
+
+VARIANTS: dict[str, type[CheckoutSignals]] = {
+    "": CheckoutSignals,
+    "missing-metric": MissingMetric,
+    "swallowed-error": SwallowedError,
+    "leaked-data": LeakedData,
+    "uncorrelated-logs": UncorrelatedLogs,
+    "high-cardinality": HighCardinality,
+}
+
+
+def checkout_signals(defect: str) -> type[CheckoutSignals]:
+    """The signals class for a variant. An unknown name is an error: a typo must not run the healthy variant."""
+    if defect not in VARIANTS:
+        raise ValueError(f"Unknown TELEMETRY_DEFECT {defect!r}; known: {', '.join(filter(None, VARIANTS))}")
+    return VARIANTS[defect]
