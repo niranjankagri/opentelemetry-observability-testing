@@ -1,0 +1,7 @@
+# Added on top of collector.yaml in the alert runs: only the metrics go on to Prometheus.
+exporters:
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+service:
+  pipelines:
+    metrics: {receivers: [otlp], exporters: [file, otlp_http/prometheus]}

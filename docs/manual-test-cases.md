@@ -1,9 +1,10 @@
 # Manual test cases
 
-The stack tests (`tests/stack/test_captured_runs.py`) written out for a run by hand. A test checks that both lists have
+The stack tests (`tests/stack`) written out for a run by hand. A test checks that both lists have
 the same ids.
 
-**Preparation for all cases:** `python scripts/run_stack.py --all`. Each variant then has a folder in `reports/`.
+**Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709; each variant then has a folder in `reports/`.
+`python scripts/run_alerts.py` for TC-710 to TC-713; it prints the firing alerts per phase.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -16,6 +17,10 @@ the same ids.
 | TC-707 | Prometheus counts one order per outcome | Medium |
 | TC-708 | The timeout trace shows the late payment | High |
 | TC-709 | Reports do not repeat leaked values | High |
+| TC-710 | Each failure raises its alert, normal traffic none | High |
+| TC-711 | A missing metric silences the alerts but raises the guard | High |
+| TC-712 | A counter without a zero hides the first failure of each kind | High |
+| TC-713 | Customers see the same errors in every variant | Medium |
 
 ### TC-701 Healthy services meet the contract
 
@@ -76,3 +81,30 @@ the same ids.
 |---|---|---|
 | 1 | Search `reports/leaked-data/telemetry.jsonl` for a test card number | Found: the leak is real |
 | 2 | `telemetrycheck reports/leaked-data` | The report names the attribute and the kind of data, not the number |
+
+### TC-710 Each failure raises its alert, normal traffic none
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the output for `healthy`, phase "normal traffic" | quiet, although a card was declined and an order rejected |
+| 2 | Phase "first timeout" | `PaymentTimeout` |
+| 3 | Phase "outage" | `PaymentTimeout` (still on) and `PaymentsUnavailable` |
+
+### TC-711 A missing metric silences the alerts but raises the guard
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the output for `missing-metric` | After the first timeout only `OrdersNotCounted`, in all phases |
+
+### TC-712 A counter without a zero hides the first failure of each kind
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the output for `late-counter`, phases "first timeout" and "outage" | quiet |
+| 2 | Phase "second timeout" | `PaymentTimeout`: now there is a step from 1 to 2 |
+
+### TC-713 Customers see the same errors in every variant
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Compare `statuses` in `reports/alerts/<variant>/alerts.json` | 201, 402, 400, then 504, 502, 504 in every variant |

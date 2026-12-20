@@ -18,12 +18,15 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+import run_alerts
 import run_stack
 from shop import checkout, defects, payments
+from shop.signals import OUTCOMES
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
 
 ORDER = {"quantity": 2, "email": "customer@example.com", "card": "4242424242424242"}
+NO_ORDERS = dict.fromkeys(OUTCOMES, 0)
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,7 @@ def test_checkout_outcomes(
     assert (response.status_code, response.get_json()["outcome"]) == (status, outcome)
     charge = next(span for span in recorder.spans.get_finished_spans() if span.name == "checkout.charge")
     assert charge.status.status_code.name == span_status
-    assert recorder.counter("shop.orders") == {outcome: 1}
+    assert recorder.counter("shop.orders") == NO_ORDERS | {outcome: 1}
     (log,) = recorder.logs.get_finished_logs()
     assert log.log_record.severity_text == severity
     assert log.log_record.trace_id == charge.context.trace_id
@@ -132,7 +135,7 @@ def test_checkout_outcomes(
 )
 def test_invalid_orders_are_rejected_without_a_payment(app: Flask, recorder: Recorder, body: object) -> None:
     assert app.test_client().post("/orders", json=body).status_code == 400
-    assert recorder.counter("shop.orders") == {"rejected": 1}
+    assert recorder.counter("shop.orders") == NO_ORDERS | {"rejected": 1}
     assert [span.name for span in recorder.spans.get_finished_spans()] == ["POST /orders"]
 
 
@@ -172,8 +175,16 @@ def test_test_cards_have_a_valid_check_digit() -> None:
 
 
 def test_every_defect_has_a_stack_variant() -> None:
-    started = {env["TELEMETRY_DEFECT"] for env in run_stack.VARIANTS.values() if "TELEMETRY_DEFECT" in env}
+    variants = [*run_stack.VARIANTS.values(), *run_alerts.VARIANTS.values()]
+    started = {env["TELEMETRY_DEFECT"] for env in variants if "TELEMETRY_DEFECT" in env}
     assert started == set(defects.VARIANTS) - {""}
+
+
+def test_every_outcome_is_reported_as_zero_before_the_first_order(recorder: Recorder) -> None:
+    """Otherwise the first failure after a start raises no alert."""
+    defects.checkout_signals("")(recorder.telemetry)
+    assert recorder.counter("shop.orders") == NO_ORDERS
+    assert set(OUTCOMES) == set(checkout.STATUS)
 
 
 def test_unknown_defect_is_refused() -> None:

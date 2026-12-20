@@ -46,25 +46,27 @@ VARIANTS: dict[str, dict[str, str]] = {
 class Stack:
     """One Compose project: started, used, and always removed again."""
 
-    def __init__(self, variant: str, backends: bool) -> None:
-        self.variant = variant
-        self.backends = backends
-        self.out = ROOT / "reports" / variant
-        configs = ["collector.yaml"] + (["collector-backends.yaml"] if backends else [])
+    def __init__(self, name: str, variant: dict[str, str], profile: str = "") -> None:
+        """`name` is the folder below reports/; `profile` adds the Compose profile and Collector file of that name."""
+        self.name = name
+        self.profile = profile
+        self.out = ROOT / "reports" / name
+        configs = ["collector.yaml"] + ([f"collector-{profile}.yaml"] if profile else [])
         self.env = os.environ | {
             "TELEMETRY_DIR": str(self.out),
             "COLLECTOR_ARGS": " ".join(f"--config=/etc/otel/{name}" for name in configs),
             # On Linux the Collector writes as the current user, or its file could not be read afterwards
             **({"COLLECTOR_USER": f"{os.getuid()}:{os.getgid()}"} if hasattr(os, "getuid") else {}),
-            **VARIANTS[variant],
+            **variant,
         }
 
     def compose(self, *args: str) -> str:
-        command = ["docker", "compose", "-p", f"telemetry-{self.variant}", "-f", str(ROOT / "stack/compose.yaml")]
-        command += ["--profile", "backends"] if self.backends else []
+        project = "telemetry-" + self.name.replace("/", "-")
+        command = ["docker", "compose", "-p", project, "-f", str(ROOT / "stack/compose.yaml")]
+        command += ["--profile", self.profile] if self.profile else []
         done = subprocess.run([*command, *args], env=self.env, capture_output=True, text=True, encoding="utf-8")
         if done.returncode:
-            raise RuntimeError(f"{self.variant}: docker compose {' '.join(args)} failed\n{done.stdout}{done.stderr}")
+            raise RuntimeError(f"{self.name}: docker compose {' '.join(args)} failed\n{done.stdout}{done.stderr}")
         return done.stdout
 
     def url(self, service: str, port: int) -> str:
@@ -154,7 +156,7 @@ def run_variant(variant: str, contract: Contract) -> None:
     """Captures one variant. Only the healthy one gets the backends: they add nothing to a defect the gate sees."""
     started = time.monotonic()
     backends = variant == HEALTHY
-    with Stack(variant, backends) as stack:
+    with Stack(variant, VARIANTS[variant], profile="backends" if backends else "") as stack:
         checkout = stack.url("checkout", 8080)
         runs = [run_journey(checkout, journey) for journey in contract.journeys]
         (stack.out / "journeys.json").write_text(json.dumps([asdict(run) for run in runs], indent=2), encoding="utf-8")
@@ -166,13 +168,17 @@ def run_variant(variant: str, contract: Contract) -> None:
     print(f"{variant}: {len(runs)} journeys captured in {time.monotonic() - started:.0f} s", flush=True)
 
 
+def build_services() -> None:
+    subprocess.run(["docker", "build", "--quiet", "--tag", "telemetry-shop:local", str(ROOT / "services")], check=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--variant", choices=VARIANTS, default=HEALTHY)
     parser.add_argument("--all", action="store_true", help="the healthy run, then every broken variant")
     args = parser.parse_args()
     contract = Contract.load(ROOT / "contracts/checkout.toml")
-    subprocess.run(["docker", "build", "--quiet", "--tag", "telemetry-shop:local", str(ROOT / "services")], check=True)
+    build_services()
 
     if not args.all:
         run_variant(args.variant, contract)

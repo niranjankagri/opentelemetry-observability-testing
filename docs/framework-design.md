@@ -23,6 +23,14 @@ defect, and the stack tests demand exactly the rules that belong to it.
 **Expected errors belong to the contract.** A declined card is not a server error, a timeout is. Marking everything as
 an error is as useless for alerting as marking nothing, so every span has an expected status.
 
+**Silence must be proven too.** "The alert did not fire" is also true when the test asks too early. So the alert run
+waits until Prometheus has the data of every request sent, has evaluated the rules after the next export, and has no
+pending alert. Only then are the states recorded. The production rules are used unchanged; only the evaluation interval
+of the test's Prometheus is shorter.
+
+**Two kinds of check for one metric.** The contract compares totals, the alerts look at increases. `late-counter` meets
+the contract and still silences the alerts, so neither check replaces the other.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -55,6 +63,12 @@ CI accepts only code 1 from a broken variant. Otherwise a crash of the gate woul
 
 A misspelled field, an unknown parent span or an undefined metric is refused when the contract is loaded, so a typo
 cannot switch a rule off.
+
+## Add an alert
+
+1. Add the rule to `alerts/checkout.yaml`. Use `increase` only on a series that starts at 0.
+2. Add a phase that triggers it to `PHASES` in `scripts/run_alerts.py`, if no journey does yet.
+3. Add it to the expected alerts in `tests/stack/test_alerts.py`.
 
 ## Found while building it
 
