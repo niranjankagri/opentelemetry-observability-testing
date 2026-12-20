@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from run_delivery import DOWN, INCIDENTS, QUEUE_DOWN, VARIANTS, WRONG_ROUTE
+from run_delivery import DOWN, FROZEN, INCIDENTS, QUEUE_DOWN, VARIANTS, WRONG_ROUTE
 from run_stack import HEALTHY, ROOT
 from telemetrycheck.model import Snapshot
 from telemetrycheck.otlp import read_snapshot
@@ -81,13 +81,7 @@ def test_tc726_a_message_says_what_happened_without_customer_data() -> None:
 def test_tc727_an_incident_behind_the_checkout_is_noticed_although_customers_are_happy(incident: str) -> None:
     """The order was paid and answered as usual. Only the waiting order raises a ticket, and later its end."""
     assert result(incident)["order"]["status"] == 201
-    tickets = [
-        (alert["labels"]["alertname"], alert["status"])
-        for message in result(incident)["messages"]
-        if message["receiver"] == "tickets"
-        for alert in message["alerts"]
-    ]
-    assert tickets == [("ShippingBacklog", "firing"), ("ShippingBacklog", "resolved")]
+    assert tickets(incident) == [("ShippingBacklog", "firing"), ("ShippingBacklog", "resolved")]
 
 
 @pytest.mark.parametrize("incident", INCIDENTS)
@@ -110,6 +104,37 @@ def test_tc729_a_queue_outage_loses_no_order_and_ships_none_twice() -> None:
     assert sum(point.value for point in captured.metrics if point.name == "shop.shipments") == 1
     logs = [record.body for record in captured.logs if record.service == "shipping"]
     assert logs == ["order shipped", "order was already shipped"]
+
+
+def test_tc732_a_refund_that_has_to_wait_is_noticed() -> None:
+    """The customer saw the timeout. The tickets hear that the refund is overdue, and later that it is done."""
+    assert result(FROZEN)["order"]["status"] == 504
+    assert [state for name, state in tickets(FROZEN) if name == "RefundOverdue"] == ["firing", "resolved"]
+
+
+def test_tc733_many_cancellations_refund_the_payment_once() -> None:
+    """The card was charged although the order had failed. The cancellations sent meanwhile all reached payments."""
+    captured = snapshot(FROZEN)
+    trace = [span for span in captured.spans if span.trace_id == result(FROZEN)["order"]["trace_id"]]
+    attempts = [span.status for span in trace if span.name == "checkout.cancel"]
+    assert attempts.count("ERROR") > 1 and attempts.count("UNSET") == 1
+    assert sum(span.name == "DELETE /payments/<order_id>" for span in trace) > 1
+    assert sorted((record.service, record.body) for record in captured.logs) == [
+        ("checkout", "order finished"),
+        ("checkout", "payment cancelled"),
+        ("payments", "payment finished"),
+        ("payments", "payment refunded"),
+    ]
+
+
+def tickets(incident: str) -> list[tuple[str, str]]:
+    """Every alert the tickets got, with its status."""
+    return [
+        (alert["labels"]["alertname"], alert["status"])
+        for message in result(incident)["messages"]
+        if message["receiver"] == "tickets"
+        for alert in message["alerts"]
+    ]
 
 
 def snapshot(incident: str) -> Snapshot:

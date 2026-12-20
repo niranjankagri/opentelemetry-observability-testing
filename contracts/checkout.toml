@@ -38,6 +38,18 @@ unit = "{payment}"
 attributes = ["shop.payment.outcome"]
 
 [[metric]]
+service = "payments"
+name = "shop.refunds"
+unit = "{refund}"
+attributes = []
+
+[[metric]]
+service = "checkout"
+name = "shop.cancellations.waiting"
+unit = "{order}"
+attributes = []
+
+[[metric]]
 service = "shipping"
 name = "shop.shipments"
 unit = "{shipment}"
@@ -278,6 +290,29 @@ parent = "payments: POST /payments"
 status = "UNSET"
 attributes = { "shop.payment.outcome" = "authorized" }
 
+# In the background the checkout cancels the payment, because the order has failed
+[[journey.span]]
+service = "checkout"
+name = "checkout.cancel"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+
+[[journey.span]]
+service = "checkout"
+name = "DELETE"
+kind = "CLIENT"
+parent = "checkout: checkout.cancel"
+status = "UNSET"
+
+[[journey.span]]
+service = "payments"
+name = "DELETE /payments/<order_id>"
+kind = "SERVER"
+parent = "checkout: DELETE"
+status = "UNSET"
+attributes = { "http.response.status_code" = 200 }
+
 [[journey.metric]]
 service = "checkout"
 name = "shop.orders"
@@ -306,6 +341,25 @@ body = "payment finished"
 severity = "INFO"
 span = "payments: payments.authorize"
 attributes = { "shop.payment.outcome" = "authorized" }
+
+[[journey.metric]]
+service = "payments"
+name = "shop.refunds"
+attributes = {}
+
+[[journey.log]]
+service = "checkout"
+body = "payment cancelled"
+severity = "INFO"
+span = "checkout: checkout.cancel"
+
+# The payment was still running when it was cancelled, so it is refunded when it ends
+[[journey.log]]
+service = "payments"
+body = "payment refunded"
+severity = "INFO"
+span = "payments: payments.authorize"
+
 
 
 # The payments service answers 503: the error must be visible on every step of the trace.

@@ -115,10 +115,32 @@ def store(tmp_path: Path) -> OrderStore:
 
 
 @pytest.fixture
-def app(recorder: Recorder, queue: ListQueue, store: OrderStore) -> Iterator[Flask]:
-    yield checkout.create_app(recorder.telemetry, queue, store)
+def app(recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Flask]:
+    # A payment can only be cancelled in the tests that say so
+    cancel_with(monkeypatch, [requests.ConnectionError()])
+    app = checkout.create_app(recorder.telemetry, queue, store)
+    yield app
+    for job in ("recovery", "cancellation", "relay"):
+        app.extensions[job].stop()
     # The requests library is patched process-wide, so the next app needs a clean start
     RequestsInstrumentor().uninstrument()
+
+
+def cancel_with(monkeypatch: pytest.MonkeyPatch, answers: list[int | Exception]) -> list[str]:
+    """Replaces the requests that cancel a payment; the last answer is repeated. Returns the order ids, one each."""
+    cancelled: list[str] = []
+
+    def delete(url: str, **_: object) -> requests.Response:
+        cancelled.append(url.rsplit("/", 1)[1])
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        response = requests.Response()
+        response.status_code = answer
+        return response
+
+    monkeypatch.setattr(requests, "delete", delete)
+    return cancelled
 
 
 def answer_with(monkeypatch: pytest.MonkeyPatch, result: int | Exception) -> None:
@@ -437,6 +459,80 @@ def test_payment_outcomes(
     span = next(span for span in recorder.spans.get_finished_spans() if span.name == "payments.authorize")
     assert (span.attributes["shop.payment.outcome"], span.status.status_code.name) == (outcome, span_status)
     assert recorder.counter("shop.payments") == dict.fromkeys(PAYMENT_OUTCOMES, 0) | {outcome: 1}
+
+
+@pytest.mark.parametrize(
+    ("payment", "unclear"),
+    [
+        (requests.ReadTimeout(), True),
+        (requests.ConnectionError(), True),
+        (500, True),
+        # Clear answers: nothing was charged, or the order is paid
+        (503, False),
+        (402, False),
+        (200, False),
+    ],
+    ids=["timeout", "connection", "error", "outage", "declined", "paid"],
+)
+def test_a_payment_without_a_clear_answer_is_cancelled(
+    app: Flask, recorder: Recorder, monkeypatch: pytest.MonkeyPatch, payment: int | Exception, unclear: bool
+) -> None:
+    answer_with(monkeypatch, payment)
+    cancelled = cancel_with(monkeypatch, [200])
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    app.extensions["cancellation"].stop()
+
+    assert cancelled == ([order_id] if unclear else [])
+    assert recorder.values("shop.cancellations.waiting") == [0]
+    if unclear:
+        spans = {span.name: span for span in recorder.spans.get_finished_spans()}
+        assert spans["checkout.cancel"].parent.span_id == spans["POST /orders"].context.span_id
+
+
+@pytest.mark.parametrize("failure", [503, requests.ReadTimeout(), requests.ConnectionError()])
+def test_a_cancellation_is_repeated_also_after_a_restart(
+    app: Flask,
+    recorder: Recorder,
+    queue: ListQueue,
+    store: OrderStore,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: int | Exception,
+) -> None:
+    answer_with(monkeypatch, requests.ReadTimeout())
+    cancel_with(monkeypatch, [failure])
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    app.extensions["cancellation"].stop()
+    assert recorder.values("shop.cancellations.waiting") == [1]
+
+    cancelled = cancel_with(monkeypatch, [200])
+    RequestsInstrumentor().uninstrument()
+    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path))
+    restarted.extensions["cancellation"].stop()
+    assert (cancelled, store.cancellations()) == ([order_id], {})
+
+
+@pytest.mark.parametrize("moment", ["before", "during", "after"])
+def test_a_cancelled_payment_costs_nothing_whenever_the_request_comes(
+    monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    recorder = Recorder.create("payments")
+    client = payments.create_app(recorder.telemetry).test_client()
+
+    def cancel(*_: object) -> None:
+        """Twice, because the checkout repeats it when it gets no answer."""
+        assert [client.delete("/payments/o1").status_code for _ in range(2)] == [200, 200]
+
+    # The slow card sleeps while it is being charged: the right moment for "during"
+    monkeypatch.setattr(payments.time, "sleep", cancel if moment == "during" else lambda seconds: None)
+    if moment == "before":
+        cancel()
+    response = client.post("/payments", json={"order_id": "o1", "amount_cents": 1250, "card": payments.SLOW_CARD})
+    if moment == "after":
+        cancel()
+
+    charged = recorder.counter("shop.payments")["authorized"]
+    assert (response.status_code, charged) == ((409, 0) if moment == "before" else (200, 1))
+    assert recorder.values("shop.refunds") == [charged]
 
 
 def test_test_cards_have_a_valid_check_digit() -> None:

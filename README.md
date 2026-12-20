@@ -10,8 +10,8 @@ pipeline fails.
 ![A payment timeout as one trace in Jaeger](docs/images/jaeger-timeout-trace.png)
 
 *The "payment timeout" journey in Jaeger. The checkout gives up after one second, but the payments service goes on and
-authorizes the card two seconds later. The customer sees an error and may still be charged. No single service knows
-that; the trace does, and the contract makes sure it stays visible. (Jaeger writes "Incomplete" because the first
+authorizes the card two seconds later. The customer sees an error although the card is charged. No single service
+knows that; the trace does. The checkout therefore cancels the payment, and the contract checks the refund too. (Jaeger writes "Incomplete" because the first
 parent is the test's own span, which is not exported.)*
 
 ## What it proves
@@ -110,6 +110,23 @@ it: the checkout gets a SIGKILL while payments is still working.
 The result: one payment, one shipment, one trace. The killed process could not send its own spans, so the trace has a gap.
 The trace id was saved with the order, so everything before and after the gap still belongs together.
 
+### The payment ends after the checkout has given up
+
+A timeout says nothing about the card. So the checkout saves the failed order together with a **cancellation**, and a
+background job sends it until payments confirms it. It is safe to repeat, whenever it arrives:
+
+| The cancellation arrives | What payments does |
+|---|---|
+| before the payment | refuses the payment when it comes |
+| while the payment is running | refunds it when it ends |
+| after the payment | refunds it |
+| a second time | nothing more |
+
+The `payments-frozen` run of `scripts/run_delivery.py` freezes the payments container in the middle of a payment. The
+customer gets the timeout, every cancellation goes unanswered, and after 30 seconds `RefundOverdue` becomes a ticket.
+Then payments goes on: it charges the card and finds several cancellations waiting. The result: **one** refund, and the
+tickets hear that the alert is over.
+
 ## Does the dashboard tell the truth?
 
 After the last phase the run asks a real Grafana for the data behind every panel of the
@@ -122,12 +139,13 @@ one met an outage.
 |---|---|---|---|---|---|
 | Orders by outcome | 6 orders | 6 | **3** | **1** | 6 |
 | Failed payments | 50 % | 50 % | **0 %** | **100 %** | 50 % |
-| Charged without an order | 2 | 2 | 2 | **3** | 2 |
+| Charged without an order | 0 | 0 | 0 | **1** | 0 |
 | Checkout time (p95) | about 1 s | 2.4 s | **no data** | 2.4 s | **4.75 s** |
 | Orders not counted | 0 | 0 | 3 | 0 | 0 |
 
-- **"Charged without an order"** makes the late payments of the timeout journey visible: two customers saw an error and
-  may have been charged.
+- **"Charged without an order"** compares two services: authorized payments minus paid orders and refunds. Both timeouts
+  were charged and refunded, so it is 0. Anything else is a customer who paid for nothing, or a wrong metric: with
+  `late-counter` one paid order is not counted.
 - **`missing-metric` looks perfect.** Half of the orders failed and the panel says 0 %. Only "Orders not counted" gives
   it away.
 - **`coarse-buckets` was a real mistake in this project.** The default limits of an OpenTelemetry histogram are made for
@@ -227,8 +245,8 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 - The backends are only checked for the healthy run and only for "is it there".
 - The receivers are stand-ins: that the real pager service calls the right person is not tested.
 - A customer whose checkout crashed gets no answer, even if the order is shipped later. A real shop would send an email.
-- An order that ran into a timeout stays failed, because the customer was told so. If the card was charged, a person has
-  to refund it; the `PaymentTimeout` ticket asks for that.
+- A refund is only a number in the stand-in for payments. A real one takes days and can fail itself.
+- A cancelled order stays failed, also when the payment would have worked. The customer has to order again.
 - The stand-in for payments keeps its results in memory. If it restarts at the same time, the result is gone.
 - Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
 - If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue

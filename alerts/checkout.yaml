@@ -2,12 +2,12 @@
 groups:
   - name: checkout
     rules:
-      # One is enough: the card may have been charged for an order the customer saw fail
+      # One is enough: the customer saw an error. The payment is cancelled in the background
       - alert: PaymentTimeout
         expr: sum(increase(shop_orders_total{job="checkout", shop_order_outcome="payment_timeout"}[5m])) > 0
         labels: {severity: ticket}
         annotations:
-          summary: "An order timed out while it was being paid; check whether the card was charged"
+          summary: "An order timed out while it was being paid; its payment is being cancelled"
 
       - alert: PaymentsUnavailable
         expr: sum(increase(shop_orders_total{job="checkout", shop_order_outcome="payment_unavailable"}[5m])) > 0
@@ -25,6 +25,14 @@ groups:
         labels: {severity: ticket}
         annotations:
           summary: "Paid orders are waiting for shipment; check the shipping service and the queue, after a crash also payments"
+
+      # The order failed, and payments does not confirm the cancellation: the customer may have paid for nothing
+      - alert: RefundOverdue
+        expr: max by (job) (last_over_time(shop_cancellations_waiting{job="checkout"}[30s])) > 0
+        for: 30s
+        labels: {severity: ticket}
+        annotations:
+          summary: "Failed orders may still be charged, because payments does not confirm the cancellation"
 
       # Guards the payment rules above: they stay silent when the service stops counting. Every answered request must be a
       # counted order. Totals are compared per instance, because both counters restart together.

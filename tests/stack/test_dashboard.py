@@ -46,9 +46,11 @@ def test_tc714_every_panel_shows_what_really_happened() -> None:
     assert counts(shown[NOT_COUNTED]) == {"missing": 0}
 
 
-def test_tc715_the_dashboard_shows_customers_charged_without_an_order() -> None:
-    """Both timeouts were authorized after the checkout had given up."""
-    assert counts(panels(HEALTHY)[CHARGED]) == {"charged": 2}
+def test_tc715_nobody_is_charged_without_an_order() -> None:
+    """Both timeouts were authorized after the checkout had given up, and both were refunded."""
+    assert counts(panels(HEALTHY)[CHARGED]) == {"charged": 0}
+    # A paid order that is not counted looks like a customer who paid for nothing
+    assert counts(panels("late-counter")[CHARGED]) == {"charged": 1}
 
 
 def test_tc716_a_missing_metric_makes_the_dashboard_look_perfect() -> None:

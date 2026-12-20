@@ -170,7 +170,7 @@
     {
       "id": 4,
       "title": "Charged without an order",
-      "description": "Authorized payments minus paid orders. These customers saw an error and may have been charged.",
+      "description": "Authorized payments minus paid orders and refunds. These customers saw an error and have paid all the same.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -213,7 +213,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(shop_payments_total{job=\"payments\", shop_payment_outcome=\"authorized\"}[$__range])) - sum(increase(shop_orders_total{job=\"checkout\", shop_order_outcome=\"paid\"}[$__range]))",
+          "expr": "sum(increase(shop_payments_total{job=\"payments\", shop_payment_outcome=\"authorized\"}[$__range])) - sum(increase(shop_orders_total{job=\"checkout\", shop_order_outcome=\"paid\"}[$__range])) - sum(increase(shop_refunds_total{job=\"payments\"}[$__range]))",
           "legendFormat": "charged",
           "instant": true,
           "range": false

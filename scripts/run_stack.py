@@ -80,6 +80,13 @@ class Stack:
             raise RuntimeError(f"{self.name}: docker compose {' '.join(args)} failed\n{done.stdout}{done.stderr}")
         return done.stdout
 
+    def stop_services(self) -> None:
+        """In the direction of the data. Each one finishes its work first, and the next one is still there for it: the
+        checkout cancels payments and sends its messages, payments ends what is running, shipping empties the queue.
+        """
+        for service in ("checkout", "payments", "shipping"):
+            self.compose("stop", "--timeout", "20", service)
+
     def url(self, service: str, port: int) -> str:
         return "http://" + self.compose("port", service, str(port)).strip()
 
@@ -171,9 +178,7 @@ def run_variant(variant: str, contract: Contract) -> None:
         checkout = stack.url("checkout", 8080)
         runs = [run_journey(checkout, journey) for journey in contract.journeys]
         (stack.out / "journeys.json").write_text(json.dumps([asdict(run) for run in runs], indent=2), encoding="utf-8")
-        # In the direction of the data: shipping empties the queue before it stops, so nothing may be added after that
-        stack.compose("stop", "--timeout", "20", "checkout", "payments")
-        stack.compose("stop", "--timeout", "20", "shipping")
+        stack.stop_services()
         if backends:
             evidence = query_backends(stack, contract, runs)
             (stack.out / "backends.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")

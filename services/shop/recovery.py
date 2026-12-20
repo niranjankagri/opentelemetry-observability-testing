@@ -7,11 +7,11 @@ import time
 
 import requests
 
+from shop.background import FIRST_PAUSE, LONGEST_PAUSE
 from shop.order_store import OrderStore
 from shop.relay import Relay
 from shop.signals import CheckoutSignals
 
-FIRST_PAUSE, LONGEST_PAUSE = 1.0, 10.0
 # So long "unknown payment" can also mean that the request is still on its way
 GRACE_SECONDS = 10.0
 
