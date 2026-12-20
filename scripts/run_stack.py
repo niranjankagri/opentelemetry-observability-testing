@@ -46,15 +46,23 @@ VARIANTS: dict[str, dict[str, str]] = {
 }
 
 
+# Compose profile -> the Collector file that sends the data on
+COLLECTOR_FILES = {
+    "backends": "collector-backends.yaml",
+    "alerts": "collector-alerts.yaml",
+    "delivery": "collector-alerts.yaml",
+}
+
+
 class Stack:
     """One Compose project: started, used, and always removed again."""
 
     def __init__(self, name: str, variant: dict[str, str], profile: str = "") -> None:
-        """`name` is the folder below reports/; `profile` adds the Compose profile and Collector file of that name."""
+        """`name` is the folder below reports/; `profile` adds the backends of that Compose profile."""
         self.name = name
         self.profile = profile
         self.out = ROOT / "reports" / name
-        configs = ["collector.yaml"] + ([f"collector-{profile}.yaml"] if profile else [])
+        configs = ["collector.yaml"] + ([COLLECTOR_FILES[profile]] if profile else [])
         self.env = os.environ | {
             "TELEMETRY_DIR": str(self.out),
             "COLLECTOR_ARGS": " ".join(f"--config=/etc/otel/{name}" for name in configs),

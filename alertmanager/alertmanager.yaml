@@ -1,0 +1,27 @@
+# Who hears about which alert. The severity is set in alerts/checkout.yaml.
+# scripts/run_delivery.py checks with real alerts that each one reaches the right receiver.
+route:
+  # Also the place for every alert that no route below matches, so nothing is dropped
+  receiver: tickets
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: pager
+      group_wait: 0s
+    # Always firing. The receiver raises the alarm when these messages stop, the only sign of a broken alert chain
+    - matchers: ['severity="heartbeat"']
+      receiver: heartbeat
+      group_wait: 0s
+      group_interval: 5s
+      repeat_interval: 15s
+
+receivers:
+  - name: pager
+    webhook_configs: [{url: "http://notifications:8080/pager"}]
+  - name: tickets
+    webhook_configs: [{url: "http://notifications:8080/tickets"}]
+  - name: heartbeat
+    webhook_configs: [{url: "http://notifications:8080/heartbeat", send_resolved: false}]

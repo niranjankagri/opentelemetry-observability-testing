@@ -5,6 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
+`python scripts/run_delivery.py` for TC-721 to TC-726; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -28,6 +29,12 @@ the same ids.
 | TC-718 | Coarse buckets show a wrong time | Medium |
 | TC-719 | An extra span blocks only the strict journey | Medium |
 | TC-720 | Leaked credentials are named but not repeated | High |
+| TC-721 | Each alert reaches its receiver exactly once | High |
+| TC-722 | A refused message is sent again | High |
+| TC-723 | A typo in the route wakes nobody up | High |
+| TC-724 | The heartbeat stops when Alertmanager is down | High |
+| TC-725 | Prometheus shows the same alerts in every variant | Medium |
+| TC-726 | A message says what happened without customer data | Medium |
 
 ### TC-701 Healthy services meet the contract
 
@@ -163,3 +170,40 @@ the same ids.
 |---|---|---|
 | 1 | Search `reports/leaked-credentials/telemetry.jsonl` for `eyJ` and `sk_test_` | Found: the leak is real (the values are made up) |
 | 2 | `telemetrycheck reports/leaked-credentials` | `BLOCKED`: a `jwt` in `session` and an `api-key` in `provider`, 5 times each, without the values |
+
+### TC-721 Each alert reaches its receiver exactly once
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the messages of `healthy` that were answered with 200 | `pager`: `PaymentsUnavailable` once; `tickets`: `PaymentTimeout` once, although two orders timed out |
+
+### TC-722 A refused message is sent again
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the two messages to `pager` in `healthy` | Answered 503, then 200 |
+
+### TC-723 A typo in the route wakes nobody up
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the messages of `wrong-route` | Nothing for `pager`; `tickets` got both alerts |
+
+### TC-724 The heartbeat stops when Alertmanager is down
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the messages to `heartbeat` in `healthy` and `wrong-route` | At least two |
+| 2 | Read the messages of `alertmanager-down` | None |
+
+### TC-725 Prometheus shows the same alerts in every variant
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Compare the last phase in `reports/delivery/<variant>/delivery.json` | `PaymentTimeout`, `PaymentsUnavailable` and `Watchdog` fire in all three |
+
+### TC-726 A message says what happened without customer data
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read the alerts in the messages of `healthy` | Each has a summary; no card number, email address or token |
