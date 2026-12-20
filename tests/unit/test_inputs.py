@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -107,6 +109,11 @@ def test_contract_mistakes_are_refused(tmp_path: Path, old: str, new: str, messa
         Contract.load(write(tmp_path / "c.toml", text.replace(old, new, 1)))
 
 
+def fake(*parts: str) -> str:
+    """Joins a made-up secret, so that no secret scanner reports this file."""
+    return "".join(parts)
+
+
 @pytest.mark.parametrize(
     ("detector", "text", "found"),
     [
@@ -120,10 +127,45 @@ def test_contract_mistakes_are_refused(tmp_path: Path, old: str, new: str, messa
         ("email-address", "user@localhost", False),
         ("bearer-token", "authorization: bearer eyJhbGciOi.x-y", True),
         ("bearer-token", "the bearer of this letter", False),
+        ("phone-number", "call +49 (0)30 1234-5678", True),
+        ("phone-number", "phone=+14155550100", True),
+        ("phone-number", "030 12345678", False),  # national form: any number looks like that
+        ("phone-number", "2026-12-20T10:15:30.123456+05:30", False),  # a time zone
+        ("phone-number", "changed by +12345678", False),  # too short
+        ("phone-number", "drift +1.2345678901", False),  # a decimal number
+        ("iban", "to DE89 3704 0044 0532 0130 00 PAID", True),
+        ("iban", "iban=GB82WEST12345698765432", True),
+        ("iban", "DE88370400440532013000", False),  # wrong check digits
+        ("iban", "DE8937040044053201300", False),  # too short for Germany
+        ("iban", "XDE89370400440532013000", False),  # part of a longer id
+        ("jwt", f"token={fake('eyJhbGciOiJub25lIn0', '.eyJzdWIiOiI0MiJ9', '.c2ln')}", True),
+        ("jwt", "eyJhbGciOiJub25lIn0", False),  # JSON in base64, but not a token
+        ("jwt", "com.example.checkout.OrderService", False),
+        ("api-key", fake("AKIA", "0" * 16), True),
+        ("api-key", fake("ghp", "_", "a" * 36), True),
+        ("api-key", fake("github", "_pat_", "a" * 40), True),
+        ("api-key", "https://pay.example/charge?key=" + fake("sk", "_live_", "a" * 24), True),
+        ("api-key", fake("xoxb", "-1234567890"), True),
+        ("api-key", fake("AIza", "a" * 35), True),
+        ("api-key", fake("-----BEGIN RSA ", "PRIVATE KEY-----"), True),
+        ("api-key", "-----BEGIN CERTIFICATE-----", False),  # public
+        ("api-key", fake("task", "_test_", "0" * 24), False),
     ],
 )
 def test_detectors(detector: str, text: str, found: bool) -> None:
     assert DETECTORS[detector](text) is found
+
+
+@pytest.mark.parametrize("detector", DETECTORS)
+def test_ids_and_times_are_no_false_alarm(detector: str) -> None:
+    """Telemetry consists mostly of these. A fixed seed, so a failure can be repeated."""
+    rng = random.Random(720)
+    for _ in range(5_000):
+        uuid = str(UUID(int=rng.getrandbits(128), version=4))
+        texts = (uuid, uuid.upper(), f"{rng.getrandbits(128):032x}", f"{rng.getrandbits(64):016X}")
+        nanoseconds = 1_790_000_000_000_000_000 + rng.getrandbits(50)
+        for text in (*texts, str(nanoseconds), str(nanoseconds // 1_000_000)):
+            assert not DETECTORS[detector](text), text
 
 
 def test_gate_passes_the_healthy_run(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

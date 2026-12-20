@@ -28,6 +28,7 @@ EXPECTED = {
     "missing-metric": {"metric-total"},
     "swallowed-error": {"span-status", "span-attribute"},
     "leaked-data": {"sensitive-data"},
+    "leaked-credentials": {"sensitive-data"},
     "uncorrelated-logs": {"log-uncorrelated"},
     "high-cardinality": {"metric-attribute"},
     "leftover-span": {"span-unexpected"},
@@ -111,6 +112,15 @@ def test_tc709_reports_do_not_repeat_leaked_values(contract: Contract) -> None:
         card, email = str(journey.request["card"]), str(journey.request["email"])
         assert card in telemetry and email in telemetry
         assert not any(card in v.message or email in v.message for v in violations)
+
+
+def test_tc720_leaked_credentials_are_named_but_not_repeated(contract: Contract) -> None:
+    telemetry = (REPORTS / "leaked-credentials" / "telemetry.jsonl").read_text(encoding="utf-8")
+    _, _, violations = judge(contract, REPORTS / "leaked-credentials")
+    # Five journeys, one log each
+    assert {v.message for v in violations} == {"log: jwt in `session` (5x)", "log: api-key in `provider` (5x)"}
+    for secret in re.findall(r"eyJ[\w.-]+|sk_test_\w+", telemetry):
+        assert not any(secret in v.message for v in violations)
 
 
 def test_case_ids_are_documented() -> None:
