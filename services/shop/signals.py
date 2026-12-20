@@ -1,4 +1,4 @@
-"""Every custom signal the two services emit, in one place.
+"""Every custom signal the services emit, in one place.
 
 The services call these methods and contain no telemetry code of their own. The deliberately broken variants in
 defects.py override single methods, so the business code is identical in every variant.
@@ -7,17 +7,21 @@ defects.py override single methods, so the business code is identical in every v
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry import propagate
+from opentelemetry.metrics import CallbackOptions, Observation
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from shop.telemetry import Telemetry
 
 ORDER_ID = "shop.order.id"
 ORDER_OUTCOME = "shop.order.outcome"
 PAYMENT_OUTCOME = "shop.payment.outcome"
+# The messaging conventions of OpenTelemetry
+QUEUE = {"messaging.system": "valkey", "messaging.destination.name": "paid-orders"}
 # How an order and a payment can end
 OUTCOMES = ("paid", "declined", "rejected", "payment_timeout", "payment_unavailable")
 PAYMENT_OUTCOMES = ("authorized", "declined", "unavailable")
@@ -53,6 +57,7 @@ class CheckoutSignals:
             description="Time to finish an order",
             explicit_bucket_boundaries_advisory=self.duration_limits,
         )
+        self.meter = meter
         self.logger = telemetry.logger()
         self.start_counting()
 
@@ -71,6 +76,30 @@ class CheckoutSignals:
         """Marks the payment call as failed, with the reason as the standard error.type attribute."""
         span.set_attribute("error.type", error)
         span.set_status(Status(StatusCode.ERROR, error))
+
+    @contextmanager
+    def sending(self, order: Order) -> Iterator[dict[str, str]]:
+        """The span around handing the order to shipping. Yields the fields that carry the trace in the message."""
+        attributes = {**QUEUE, "messaging.operation.type": "send", ORDER_ID: order.id}
+        with self.tracer.start_as_current_span("send paid-orders", kind=SpanKind.PRODUCER, attributes=attributes):
+            yield self.trace_fields()
+
+    def trace_fields(self) -> dict[str, str]:
+        """HTTP libraries add the traceparent header by themselves. A message only gets what we put into it."""
+        fields: dict[str, str] = {}
+        propagate.inject(fields)
+        return fields
+
+    def watch_queue(self, waiting: Callable[[], int | None]) -> None:
+        """Reports the queue length from this side, because a shipping service that is down cannot report anything."""
+
+        def observe(_: CallbackOptions) -> Iterable[Observation]:
+            length = waiting()
+            return [] if length is None else [Observation(length)]
+
+        self.meter.create_observable_gauge(
+            "shop.shipping.waiting", [observe], unit="{order}", description="Paid orders that are not shipped yet"
+        )
 
     def finished(self, outcome: str, seconds: float, order: Order | None) -> None:
         """Counts the order and logs its outcome. `order` is None when the request was rejected as invalid."""
@@ -114,3 +143,27 @@ class PaymentSignals:
         self.payments.add(1, {PAYMENT_OUTCOME: outcome})
         level = logging.ERROR if outcome == "unavailable" else logging.INFO
         self.logger.log(level, "payment finished", extra={ORDER_ID: order_id, PAYMENT_OUTCOME: outcome})
+
+
+class ShippingSignals:
+    """Spans, metrics and logs of the shipping service."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        self.tracer = telemetry.tracers.get_tracer("shop.shipping")
+        meter = telemetry.meters.get_meter("shop.shipping")
+        self.shipments = meter.create_counter("shop.shipments", unit="{shipment}", description="Orders shipped")
+        self.shipments.add(0)
+        self.logger = telemetry.logger()
+
+    @contextmanager
+    def processing(self, message: dict[str, str]) -> Iterator[Span]:
+        """The span around one message. It continues the trace of the order, however long the message has waited."""
+        attributes = {**QUEUE, "messaging.operation.type": "process", ORDER_ID: message["order_id"]}
+        with self.tracer.start_as_current_span(
+            "process paid-orders", propagate.extract(message), SpanKind.CONSUMER, attributes
+        ) as span:
+            yield span
+
+    def shipped(self, order_id: str) -> None:
+        self.shipments.add(1)
+        self.logger.info("order shipped", extra={ORDER_ID: order_id})

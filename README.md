@@ -3,7 +3,7 @@
 [![CI](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml/badge.svg)](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml)
 
 Functional tests tell you that a feature works. They do not tell you whether you could find out why it failed at
-three in the morning. This project tests the second part: it runs user journeys against two small services and checks
+three in the morning. This project tests the second part: it runs user journeys against three small services and checks
 that the **traces, metrics and logs** they send are complete, correctly linked and free of personal data. If not, the
 pipeline fails.
 
@@ -16,7 +16,7 @@ parent is the test's own span, which is not exported.)*
 
 ## What it proves
 
-The same five journeys run against the healthy services and against eight variants with one deliberate telemetry defect
+The same five journeys run against the healthy services and against nine variants with one deliberate telemetry defect
 each. **In every variant the services still give the customer the right answer**, so functional tests stay green. The
 gate must block each one, for exactly its own reason:
 
@@ -24,6 +24,7 @@ gate must block each one, for exactly its own reason:
 |---|---|---|
 | `healthy` | nothing | none: the gate passes |
 | `lost-context` | the payments service ignores the caller's trace (`OTEL_PROPAGATORS` without `tracecontext`) | `span-missing`, `stray-trace`, `log-missing` |
+| `lost-queue-context` | the checkout does not put the trace into the message for shipping | `span-missing`, `stray-trace`, `log-missing` |
 | `missing-metric` | orders with a failed payment are not counted | `metric-total` |
 | `swallowed-error` | the failed payment step is not marked as an error | `span-status`, `span-attribute` |
 | `leaked-data` | email address and card number in a log record | `sensitive-data` |
@@ -69,6 +70,21 @@ Prometheus shows the same firing alerts in all three columns.
 - **`alertmanager-down` cannot be reported by an alert.** So one rule, `Watchdog`, fires all the time, and a monitor
   outside of the chain has to raise the alarm when its messages stop.
 
+### Work in a queue that nobody does
+
+A paid order goes to the shipping service through a queue. If shipping stops, every customer still gets the answer
+"paid", and no error appears anywhere. The `backlog` run of the same script shows what happens:
+
+1. Shipping is stopped, one order is paid (HTTP 201) and waits.
+2. The checkout reports the queue length, because a service that is down cannot report anything. After 30 seconds
+   `ShippingBacklog` fires and becomes a ticket.
+3. Shipping starts again and takes the order. The tickets get a second message: the alert is over.
+4. The shipment is in the **same trace** as the order, although the message waited for more than half a minute.
+
+![A paid order that continues through the queue in the shipping service](docs/images/jaeger-queue-trace.png)
+
+*A paid order in Jaeger: the payment first, then the message to the queue and the work of the shipping service.*
+
 ## Does the dashboard tell the truth?
 
 After the last phase the run asks a real Grafana for the data behind every panel of the
@@ -97,8 +113,8 @@ one met an outage.
 
 ```text
  journeys ──► checkout ──► payments          contracts/checkout.toml
- (own trace id)  │            │                      │
-                 └── OTLP ────┘                      ▼
+ (own trace id)  │  └─ queue ─► shipping             │
+                 └── OTLP ───────┘                   ▼
                        ▼                        telemetrycheck ──► pass, or blocked with reasons
                  OpenTelemetry ── telemetry.jsonl ──►┘
                    Collector
@@ -182,8 +198,9 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
   in the pipeline, not there.
 - The backends are only checked for the healthy run and only for "is it there".
-- The receivers are stand-ins: that the real pager service calls the right person is not tested. Nor is the message that an
-  alert is over, because the alerts look back five minutes.
+- The receivers are stand-ins: that the real pager service calls the right person is not tested.
+- If the queue refuses a message, the order is paid but never shipped. Only the failed span shows it. A real shop would
+  store the message together with the order and send it later (outbox pattern).
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
 - A failure in the first second after a start, before the zeros were exported, can still be missed by an alert

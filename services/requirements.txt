@@ -25,6 +25,7 @@ opentelemetry-semantic-conventions==0.67b2
 opentelemetry-util-http==0.67b2
 packaging==26.4
 protobuf==7.37.1
+redis==8.2.1
 requests==2.34.2
 typing_extensions==4.16.0
 urllib3==2.8.1

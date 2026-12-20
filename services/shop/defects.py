@@ -24,6 +24,13 @@ class MissingMetric(CheckoutSignals):
             super().count(outcome, seconds, order)
 
 
+class LostQueueContext(CheckoutSignals):
+    """Forgets to put the trace into the message: shipping starts a new trace that belongs to no order."""
+
+    def trace_fields(self) -> dict[str, str]:
+        return {}
+
+
 class SwallowedError(CheckoutSignals):
     """Handles the failed payment but never marks the span, so the trace looks healthy at that step."""
 
@@ -98,6 +105,7 @@ class CoarseBuckets(CheckoutSignals):
 VARIANTS: dict[str, type[CheckoutSignals]] = {
     "": CheckoutSignals,
     "missing-metric": MissingMetric,
+    "lost-queue-context": LostQueueContext,
     "swallowed-error": SwallowedError,
     "leaked-data": LeakedData,
     "leaked-credentials": LeakedCredentials,

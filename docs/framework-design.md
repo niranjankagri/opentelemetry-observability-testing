@@ -11,6 +11,14 @@ slow, and a missing signal always costs the full wait. Here the services are sto
 `services/gunicorn.conf.py` flushes all three signals, then the Collector is stopped and its file is complete. Only the
 backend queries poll, because arrival there is asynchronous; they stop as soon as everything is there.
 
+**Work in the background is no exception.** The services are stopped in the direction of the data: first the checkout, then
+shipping. When shipping is told to stop, it empties the queue first. So "stopped" also means "everything is done", and the
+test needs no waiting time for the queue either.
+
+**The trace travels inside the message.** For HTTP the instrumentation adds the `traceparent` header by itself. A message
+only carries what the code puts into it, so this is where a trace is lost most easily. The contract asks for the span of
+shipping as a child of the span that sent the message.
+
 **The test starts the trace.** Each journey sends its own `traceparent` header. Its spans and logs are then found by
 trace id, and the first span must have the test's span as its parent, which checks propagation at the front door too.
 
@@ -117,6 +125,9 @@ cannot switch a rule off.
 
 ## Found while building it
 
+- Prometheus sends a firing alert again only after a minute. In one run it was 73 ms faster than Alertmanager at the
+  start, and the first alert was lost for that minute. Prometheus now waits for Alertmanager. In production this means:
+  after a restart of Alertmanager an alert can be up to a minute late.
 - The first card detector relied on the check digit alone. One in ten timestamps in milliseconds or nanoseconds passes
   that check by chance, so a service that logs a timestamp would have failed the gate at random. The first digit tells
   them apart.

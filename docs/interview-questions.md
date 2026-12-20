@@ -5,7 +5,7 @@ Questions this project can answer with running code.
 ### 1. Why test telemetry at all?
 
 Because nobody notices that it is broken until an incident, when it is needed. A lost trace context or an uncounted
-error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all eight broken variants
+error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all nine broken variants
 answer every request correctly.
 
 ### 2. What are traces, metrics and logs each good for?
@@ -27,7 +27,7 @@ missing afterwards was never sent.
 
 ### 5. How do you know the gate itself works?
 
-Each rule has a unit test that changes one thing in a recorded healthy run. Eight broken variants of the real services
+Each rule has a unit test that changes one thing in a recorded healthy run. Nine broken variants of the real services
 must be blocked for exactly their own reason. CI also insists on exit code 1: code 2 means the gate could not judge.
 
 ### 6. What is high cardinality, and why is it a defect?
@@ -126,3 +126,19 @@ raises the alarm when its messages stop. This is called a dead man's switch.
 
 That it comes once, not for every evaluation. That it is sent again after a failed delivery. That it says in one
 sentence what happened. And that it holds no customer data, because messages end up in mails and chats.
+
+### 24. How does a trace get through a message queue?
+
+The sender writes the trace context into the message, and the receiver continues from there. For HTTP a library does
+that, for messages it is often your own code, and forgetting it causes no error. The variant `lost-queue-context` forgets
+it: the shipment is done, but its trace belongs to no order.
+
+### 25. How do you test asynchronous work without waiting times?
+
+The services are stopped in the direction of the data, and the consumer empties the queue before it stops. After that
+everything is done, and the test can read.
+
+### 26. How do you notice that a background service is down?
+
+Not from its own metrics, because it sends none, and not from errors, because there are none. The side that fills the
+queue reports its length. An alert fires when orders wait for more than 30 seconds.

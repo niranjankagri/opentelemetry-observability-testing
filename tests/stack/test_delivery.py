@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from run_delivery import DOWN, VARIANTS, WRONG_ROUTE
+from run_delivery import BACKLOG, DOWN, VARIANTS, WRONG_ROUTE
 from run_stack import HEALTHY, ROOT
+from telemetrycheck.otlp import read_snapshot
 from telemetrycheck.sensitive import DETECTORS
 
 REPORTS = ROOT / "reports" / "delivery"
@@ -73,3 +74,27 @@ def test_tc726_a_message_says_what_happened_without_customer_data() -> None:
         for alert in message["alerts"]:
             assert alert["annotations"]["summary"]
             assert not [name for name, found in DETECTORS.items() if found(json.dumps(alert))]
+
+
+def test_tc727_a_stopped_shipping_service_is_noticed_although_customers_are_happy() -> None:
+    """The order was paid and answered as usual. Only the waiting order raises a ticket, and later its end."""
+    assert result(BACKLOG)["order"]["status"] == 201
+    tickets = [
+        (alert["labels"]["alertname"], alert["status"])
+        for message in result(BACKLOG)["messages"]
+        if message["receiver"] == "tickets"
+        for alert in message["alerts"]
+    ]
+    assert tickets == [("ShippingBacklog", "firing"), ("ShippingBacklog", "resolved")]
+
+
+def test_tc728_an_order_keeps_its_trace_while_it_waits() -> None:
+    """The message carries the trace, so it survives the time without a shipping service."""
+    run = result(BACKLOG)
+    # The alert needs 30 s, so the order has waited at least that long
+    assert run["waited_seconds"] > 30
+    spans = read_snapshot(REPORTS / BACKLOG / "telemetry.jsonl").spans
+    trace = [span for span in spans if span.trace_id == run["order"]["trace_id"]]
+    sent = next(span for span in trace if span.name == "send paid-orders")
+    processed = [span for span in trace if span.service == "shipping"]
+    assert [(span.name, span.parent_id) for span in processed] == [("process paid-orders", sent.span_id)]
