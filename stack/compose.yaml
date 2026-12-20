@@ -27,7 +27,7 @@ services:
       # In the container, so it survives a restart but not the end of the run
       ORDER_STORE_PATH: /tmp/orders.db
       PAYMENTS_URL: http://payments:8080
-      PAYMENTS_TIMEOUT_SECONDS: "1"
+      PAYMENTS_TIMEOUT_SECONDS: ${PAYMENTS_TIMEOUT_SECONDS:-1}
       TELEMETRY_DEFECT: ${TELEMETRY_DEFECT:-}
     ports: ["127.0.0.1::8080"]
 
@@ -36,7 +36,7 @@ services:
     command: ["gunicorn", "shop.payments:create_app()"]
     environment:
       <<: *telemetry
-      SLOW_PAYMENT_SECONDS: "3"
+      SLOW_PAYMENT_SECONDS: ${SLOW_PAYMENT_SECONDS:-3}
       OTEL_PROPAGATORS: ${PAYMENTS_PROPAGATORS:-tracecontext,baggage}
 
   # No port and no health check: from outside nobody can see whether it works

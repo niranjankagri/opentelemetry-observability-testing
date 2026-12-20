@@ -24,7 +24,7 @@ groups:
         for: 30s
         labels: {severity: ticket}
         annotations:
-          summary: "Paid orders are waiting for shipment; check the shipping service and the queue"
+          summary: "Paid orders are waiting for shipment; check the shipping service and the queue, after a crash also payments"
 
       # Guards the payment rules above: they stay silent when the service stops counting. Every answered request must be a
       # counted order. Totals are compared per instance, because both counters restart together.

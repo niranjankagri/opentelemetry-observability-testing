@@ -101,9 +101,9 @@ class Stack:
         self.compose("down", "--volumes")
 
 
-def run_journey(base_url: str, journey: Journey) -> JourneyRun:
+def run_journey(base_url: str, journey: Journey, trace_id: str = "") -> JourneyRun:
     """Sends the request with a trace context of our own, so its telemetry can be found by trace id."""
-    trace_id, span_id = secrets.token_hex(16), secrets.token_hex(8)
+    trace_id, span_id = trace_id or secrets.token_hex(16), secrets.token_hex(8)
     request = urllib.request.Request(
         f"{base_url}/orders",
         data=json.dumps(dict(journey.request)).encode(),

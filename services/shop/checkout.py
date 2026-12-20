@@ -1,4 +1,4 @@
-"""The checkout service: validates an order, charges it through the payments service and saves it for shipping."""
+"""The checkout service: validates an order, charges it through the payments service and saves every step."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from shop import defects
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
+from shop.recovery import Recovery
 from shop.relay import Relay
 from shop.signals import Order
 from shop.telemetry import Telemetry
@@ -33,24 +34,28 @@ def create_app(
     queue = queue or OrderQueue.connect(os.environ.get("ORDER_QUEUE_URL", "redis://localhost:6379"))
     signals = defects.checkout_signals(os.environ.get("TELEMETRY_DEFECT", ""))(telemetry)
     store = store or OrderStore(os.environ.get("ORDER_STORE_PATH", "orders.db"))
-    # Both places where an order can wait. If the queue is down, new orders stay in the outbox and the number grows
-    signals.watch_waiting(lambda: store.unsent() + queue.waiting())
     relay = Relay(store, queue, signals)
     payments_url = os.environ.get("PAYMENTS_URL", "http://localhost:8081")
     timeout = float(os.environ.get("PAYMENTS_TIMEOUT_SECONDS", "1"))
 
     app = Flask("checkout")
 
-    def shutdown() -> None:
-        relay.stop()
-        telemetry.shutdown()
-
-    app.extensions["shutdown"] = shutdown
-    app.extensions["relay"] = relay
     FlaskInstrumentor().instrument_app(
         app, tracer_provider=telemetry.tracers, meter_provider=telemetry.meters, excluded_urls="health"
     )
     RequestsInstrumentor().instrument(tracer_provider=telemetry.tracers, meter_provider=telemetry.meters)
+
+    # After the instrumentation, because it calls the payments service at once
+    recovery = Recovery(store, relay, signals, payments_url)
+    # All places where an order can wait. If the queue is down, new orders stay in the outbox and the number grows
+    signals.watch_waiting(lambda: len(recovery.orders) + store.unsent() + queue.waiting())
+
+    def shutdown() -> None:
+        recovery.stop()
+        relay.stop()
+        telemetry.shutdown()
+
+    app.extensions |= {"shutdown": shutdown, "relay": relay, "recovery": recovery}
 
     @app.get("/health")
     def health() -> ResponseReturnValue:
@@ -60,9 +65,12 @@ def create_app(
     def place_order() -> ResponseReturnValue:
         started = time.perf_counter()
         order = parse_order(request.get_json(silent=True))
-        outcome = charge(order) if order else "rejected"
-        if order and outcome == "paid":
-            store.save_paid(order.id, order.amount_cents, {"order_id": order.id, **signals.trace_fields()})
+        outcome = "rejected"
+        if order:
+            trace = signals.trace_fields()
+            store.save_open(order.id, order.amount_cents, trace)
+            outcome = charge(order)
+            store.finish(order.id, outcome, trace)
             relay.wake.set()
         signals.finished(outcome, time.perf_counter() - started, order)
         return {"outcome": outcome, "order_id": order.id if order else None}, STATUS[outcome]

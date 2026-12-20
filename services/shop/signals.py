@@ -57,6 +57,10 @@ class CheckoutSignals:
             description="Time to finish an order",
             explicit_bucket_boundaries_advisory=self.duration_limits,
         )
+        # Not part of shop.orders: that is compared with the answered requests, and these got no answer
+        self.orders_recovered = meter.create_counter(
+            "shop.orders.recovered", unit="{order}", description="Orders finished after a crash, by outcome"
+        )
         self.meter = meter
         self.logger = telemetry.logger()
         self.start_counting()
@@ -76,6 +80,19 @@ class CheckoutSignals:
         """Marks the payment call as failed, with the reason as the standard error.type attribute."""
         span.set_attribute("error.type", error)
         span.set_status(Status(StatusCode.ERROR, error))
+
+    @contextmanager
+    def recovering(self, order_id: str, trace: dict[str, str]) -> Iterator[Span]:
+        """The span around one question about an interrupted payment, in the trace that was saved with the order."""
+        with self.tracer.start_as_current_span(
+            "checkout.recover", propagate.extract(trace), attributes={ORDER_ID: order_id}
+        ) as span:
+            yield span
+
+    def recovered(self, order_id: str, outcome: str) -> None:
+        self.orders_recovered.add(1, {ORDER_OUTCOME: outcome})
+        # A warning also when it was paid: the customer got no answer and may order again
+        self.logger.warning("order recovered", extra={ORDER_ID: order_id, ORDER_OUTCOME: outcome})
 
     @contextmanager
     def sending(self, message: dict[str, str]) -> Iterator[dict[str, str]]:
@@ -101,7 +118,10 @@ class CheckoutSignals:
             return [Observation(waiting())]
 
         self.meter.create_observable_gauge(
-            "shop.shipping.waiting", [observe], unit="{order}", description="Paid orders that are not shipped yet"
+            "shop.shipping.waiting",
+            [observe],
+            unit="{order}",
+            description="Orders that are paid, or perhaps paid, and not shipped yet",
         )
 
     def finished(self, outcome: str, seconds: float, order: Order | None) -> None:

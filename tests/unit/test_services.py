@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from sqlite3 import IntegrityError
+from sqlite3 import OperationalError
 from threading import Event
 
 import pytest
@@ -24,7 +25,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 import run_alerts
 import run_stack
-from shop import checkout, defects, payments, shipping
+from shop import checkout, defects, payments, recovery, shipping
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
 from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals
@@ -259,10 +260,132 @@ def test_an_order_survives_a_queue_outage_and_a_restart(
 
 
 def test_an_order_and_its_message_are_saved_together(store: OrderStore) -> None:
-    store.save_paid("o1", 1250, {"order_id": "o1"})
-    with pytest.raises(IntegrityError):
-        store.save_paid("o1", 1250, {"order_id": "o1"})
+    store.save_open("o1", 1250, {})
+    with store.transaction() as database:
+        database.execute("DROP TABLE outbox")
+    with pytest.raises(OperationalError):
+        store.finish("o1", "paid", {})
+    # The message could not be saved, so the order is not paid either, and the next start finds it
+    assert list(store.open_orders()) == ["o1"]
+
+
+def test_an_order_is_finished_once(store: OrderStore) -> None:
+    store.save_open("o1", 1250, {})
+    store.finish("o1", "paid", {})
+    store.finish("o1", "paid", {})
     assert store.unsent() == 1
+
+
+def test_the_order_is_saved_before_the_payment_and_without_personal_data(
+    app: Flask, store: OrderStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    during_payment: list[dict[str, dict[str, str]]] = []
+
+    def post(*_: object, **__: object) -> requests.Response:
+        during_payment.append(store.open_orders())
+        response = requests.Response()
+        response.status_code = 402
+        return response
+
+    monkeypatch.setattr(checkout.requests, "post", post)
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    assert [list(orders) for orders in during_payment] == [[order_id]]
+    assert store.open_orders() == {}
+    content = Path(store.path).read_bytes()
+    assert ORDER["card"].encode() not in content and ORDER["email"].encode() not in content
+
+
+@pytest.mark.parametrize(
+    ("answers", "status", "shipped"),
+    [
+        ([(200, "authorized")], "paid", 1),
+        ([(200, "declined")], "declined", 0),
+        ([(200, "processing"), (200, "authorized")], "paid", 1),
+        ([(503, ""), (200, "authorized")], "paid", 1),
+        ([requests.ConnectionError(), (200, "authorized")], "paid", 1),
+        # Unknown at first, because the request may still be on its way
+        ([(404, "unknown"), (200, "authorized")], "paid", 1),
+    ],
+)
+def test_recovery_asks_until_there_is_a_result(
+    recorder: Recorder,
+    queue: ListQueue,
+    store: OrderStore,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, str] | Exception],
+    status: str,
+    shipped: int,
+) -> None:
+    attempts = len(answers)
+    recover(recorder, queue, store, monkeypatch, answers)
+    assert read_status(store) == status
+    assert len(queue.messages) == shipped
+    assert recorder.counter("shop.orders.recovered")[status] == 1
+    assert recorder.counter("shop.orders") == NO_ORDERS
+    spans = [span for span in recorder.spans.get_finished_spans() if span.name == "checkout.recover"]
+    assert len(spans) == attempts
+    assert {f"{span.context.trace_id:032x}" for span in spans} == {"a" * 32}
+
+
+def test_an_unknown_payment_is_final_after_the_grace_period(
+    recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recovery, "GRACE_SECONDS", 0)
+    recover(recorder, queue, store, monkeypatch, [(404, "unknown")])
+    assert (read_status(store), queue.messages) == ("payment_unavailable", [])
+
+
+def test_an_unclear_order_counts_as_waiting_and_stays_open(
+    recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Payments does not answer at all. A ticket is raised, and the next start tries again."""
+    app = interrupted(recorder, queue, store, monkeypatch, [requests.ConnectionError()] * 1000)
+    assert recorder.values("shop.shipping.waiting") == [1]
+    app.extensions["recovery"].stop()
+    RequestsInstrumentor().uninstrument()
+    assert read_status(store) == "open"
+
+
+def interrupted(
+    recorder: Recorder,
+    queue: ListQueue,
+    store: OrderStore,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, str] | Exception],
+) -> Flask:
+    """A checkout that starts after a crash during the payment, and the answers it gets from payments."""
+
+    def get(*_: object, **__: object) -> requests.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        response = requests.Response()
+        response.status_code, response._content = answer[0], json.dumps({"outcome": answer[1]}).encode()
+        return response
+
+    monkeypatch.setattr(recovery.requests, "get", get)
+    monkeypatch.setattr(recovery, "FIRST_PAUSE", 0.01)
+    store.save_open("o1", 1250, {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01"})
+    return checkout.create_app(recorder.telemetry, queue, store)
+
+
+def recover(
+    recorder: Recorder,
+    queue: ListQueue,
+    store: OrderStore,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, str] | Exception],
+) -> None:
+    app = interrupted(recorder, queue, store, monkeypatch, answers)
+    # It ends by itself when nothing is open any more
+    app.extensions["recovery"].thread.join(timeout=10)
+    app.extensions["relay"].stop()
+    RequestsInstrumentor().uninstrument()
+
+
+def read_status(store: OrderStore) -> str:
+    with store.transaction() as database:
+        return database.execute("SELECT status FROM orders").fetchone()[0]
 
 
 def test_shipping_stops_when_the_queue_is_down() -> None:
@@ -308,6 +431,9 @@ def test_payment_outcomes(
     response = client.post("/payments", json={"order_id": "o1", "amount_cents": 1250, "card": card})
 
     assert response.status_code == status
+    # A checkout that missed the answer can ask for it
+    assert client.get("/payments/o1").get_json() == {"outcome": outcome}
+    assert client.get("/payments/o2").status_code == 404
     span = next(span for span in recorder.spans.get_finished_spans() if span.name == "payments.authorize")
     assert (span.attributes["shop.payment.outcome"], span.status.status_code.name) == (outcome, span_status)
     assert recorder.counter("shop.payments") == dict.fromkeys(PAYMENT_OUTCOMES, 0) | {outcome: 1}
