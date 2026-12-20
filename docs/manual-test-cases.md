@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-729; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-729, `python scripts/run_crash.py` for TC-730 and TC-731; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -38,6 +38,8 @@ the same ids.
 | TC-727 | An incident behind the checkout is noticed although customers are happy | High |
 | TC-728 | An order keeps its trace while it waits | High |
 | TC-729 | A queue outage loses no order and ships none twice | High |
+| TC-730 | A crash during the payment loses no order | High |
+| TC-731 | The trace connects the order before and after the crash | Medium |
 
 ### TC-701 Healthy services meet the contract
 
@@ -234,3 +236,17 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 | 1 | Count the spans `send paid-orders` in `reports/delivery/queue-down/telemetry.jsonl` | One without an error, at least one with an error |
 | 2 | Read the last value of `shop.shipments` | 1 |
 | 3 | Read the logs of `shipping` | "order shipped", then "order was already shipped" |
+
+### TC-730 A crash during the payment loses no order
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `reports/crash/crash.json` | `open` during the payment, `paid` afterwards |
+| 2 | Read the logs in `reports/crash/telemetry.jsonl` | "payment finished", "order recovered" and "order shipped", each once |
+
+### TC-731 The trace connects the order before and after the crash
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Search `reports/crash/telemetry.jsonl` for the `trace_id` from `crash.json` | One `payments.authorize`, several `checkout.recover`, one `process paid-orders` |
+| 2 | Look for `POST /orders` of the checkout | Missing: the killed process could not send it |

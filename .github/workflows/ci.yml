@@ -85,7 +85,10 @@ jobs:
       - name: Check which alert messages reach the pager and the tickets
         run: python scripts/run_delivery.py
 
-      - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki, alerts, delivery, dashboard)
+      - name: Kill the checkout during a payment and let it recover
+        run: python scripts/run_crash.py
+
+      - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki, alerts, delivery, dashboard, crash)
         run: pytest tests/stack -v --junitxml=reports/junit-stack.xml
 
       - uses: actions/upload-artifact@v7

@@ -11,12 +11,19 @@ slow, and a missing signal always costs the full wait. Here the services are sto
 `services/gunicorn.conf.py` flushes all three signals, then the Collector is stopped and its file is complete. Only the
 backend queries poll, because arrival there is asynchronous; they stop as soon as everything is there.
 
-**Work in the background is no exception.** The services are stopped in the direction of the data: first the checkout, then
-shipping. The checkout sends what is left in its outbox before it ends, and shipping empties the queue before it ends. So
-"stopped" also means "everything is done", and the test needs no waiting time for the queue either.
+**Work in the background is no exception.** The services are stopped in the direction of the data: first the checkout,
+then shipping. The checkout sends what is left in its outbox before it ends, and shipping empties the queue before it
+ends. So "stopped" also means "everything is done", and the test needs no waiting time for the queue either.
 
 **The trace is saved with the order.** The request is over when the relay sends the message, perhaps minutes later. So the
 outbox keeps the `traceparent` next to the order, and the relay continues that trace.
+
+**After a crash: ask, do not repeat.** A repeated charge would need the card, and storing it is the bigger risk. So
+payments can be asked for the result of an order. "Unknown" is only final after ten seconds, because the request may
+still be on its way.
+
+**Recovered orders have their own counter.** `OrdersNotCounted` compares the answered requests with `shop.orders`. A
+recovered order was never answered, so in that counter it would hide one order that is really missing.
 
 **At least once, plus recognising repeats.** A message is deleted from the outbox after it was sent, never before. A crash
 in between sends it twice. Losing an order is worse than a repeated message, and shipping can recognise a repeat.

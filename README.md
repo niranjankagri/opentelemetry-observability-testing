@@ -98,6 +98,18 @@ run makes it hard on purpose:
 
 The result: one order, one shipment.
 
+### The checkout dies during the payment
+
+The worst moment for a crash is between "the customer has paid" and "the order is saved". `scripts/run_crash.py` creates
+it: the checkout gets a SIGKILL while payments is still working.
+
+1. The order is saved as `open` **before** the payment, without card or email. The customer loses the connection.
+2. The restarted checkout finds the open order and **asks** payments for the result. It never charges a second time.
+3. The first answers are "processing", so it asks again. Then the order is paid, and shipping gets its message.
+
+The result: one payment, one shipment, one trace. The killed process could not send its own spans, so the trace has a gap.
+The trace id was saved with the order, so everything before and after the gap still belongs together.
+
 ## Does the dashboard tell the truth?
 
 After the last phase the run asks a real Grafana for the data behind every panel of the
@@ -174,7 +186,8 @@ telemetrycheck reports/healthy               # exit code 0
 telemetrycheck reports/leaked-data           # exit code 1, with the reasons
 python scripts/run_alerts.py                 # which alerts fire and what the dashboard shows
 python scripts/run_delivery.py               # which messages reach the pager and the tickets
-pytest tests/stack                           # every variant, backends, alerts, delivery, dashboard
+python scripts/run_crash.py                  # what becomes of an order when the checkout is killed
+pytest tests/stack                           # every variant, backends, alerts, delivery, dashboard, crash
 ```
 
 `telemetrycheck` returns 0 when the contract is met, 1 when it is not, and 2 when it cannot judge (no telemetry, a
@@ -195,6 +208,7 @@ The report names the place and the kind of data, never the value: the CI log wou
 | `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
 | `alerts/checkout.yaml`, `scripts/run_alerts.py` | The alert rules, and the run that checks which of them fire |
 | `alertmanager/alertmanager.yaml`, `scripts/run_delivery.py` | Who hears about which alert, and the run that checks it |
+| `scripts/run_crash.py` | Kills the checkout during a payment |
 | `dashboards/checkout.json`, `scripts/read_dashboard.py` | The dashboard, and the reader that asks Grafana for each panel |
 | `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
 | `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, the alerts per phase, the messages per receiver, and the dashboard panels |
@@ -212,8 +226,10 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   in the pipeline, not there.
 - The backends are only checked for the healthy run and only for "is it there".
 - The receivers are stand-ins: that the real pager service calls the right person is not tested.
-- The outbox starts after the payment. If the checkout crashes between the answer of payments and saving the order, the
-  customer has paid and no order exists. A real shop would save the order before the payment.
+- A customer whose checkout crashed gets no answer, even if the order is shipped later. A real shop would send an email.
+- An order that ran into a timeout stays failed, because the customer was told so. If the card was charged, a person has
+  to refund it; the `PaymentTimeout` ticket asks for that.
+- The stand-in for payments keeps its results in memory. If it restarts at the same time, the result is gone.
 - Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
 - If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue
   is back, only the orders in its outbox count as waiting.

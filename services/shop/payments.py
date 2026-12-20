@@ -26,6 +26,9 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
     signals = PaymentSignals(telemetry)
     slow_seconds = float(os.environ.get("SLOW_PAYMENT_SECONDS", "3"))
 
+    # By order. A real card processor keeps them for good
+    results: dict[str, str] = {}
+
     app = Flask("payments")
     app.extensions["shutdown"] = telemetry.shutdown
     FlaskInstrumentor().instrument_app(
@@ -39,10 +42,18 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
     @app.post("/payments")
     def pay() -> ResponseReturnValue:
         body = request.get_json()
+        results[body["order_id"]] = "processing"
         with signals.authorizing(body["order_id"]) as span:
             outcome = authorize(body["card"])
+            results[body["order_id"]] = outcome
             signals.finished(span, body["order_id"], outcome)
         return {"outcome": outcome}, STATUS[outcome]
+
+    @app.get("/payments/<order_id>")
+    def result(order_id: str) -> ResponseReturnValue:
+        """For a checkout that did not get the answer. It charges nothing."""
+        outcome = results.get(order_id)
+        return {"outcome": outcome or "unknown"}, 200 if outcome else 404
 
     def authorize(card: str) -> str:
         if card == SLOW_CARD:

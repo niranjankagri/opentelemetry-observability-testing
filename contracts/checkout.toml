@@ -18,6 +18,13 @@ name = "shop.orders"
 unit = "{order}"
 attributes = ["shop.order.outcome"]
 
+# Only after a crash: these orders got no answer, so they are not in shop.orders
+[[metric]]
+service = "checkout"
+name = "shop.orders.recovered"
+unit = "{order}"
+attributes = ["shop.order.outcome"]
+
 [[metric]]
 service = "checkout"
 name = "shop.checkout.duration"

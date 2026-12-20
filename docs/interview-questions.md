@@ -153,3 +153,18 @@ queue again. The order must be shipped, in the same trace.
 
 The sender may crash after sending and before noting it. Then it sends again, because losing the order would be worse. The
 receiver must recognise the repeat. My test sends the message a second time and expects one shipment.
+
+### 29. The service crashes right after the customer has paid. What happens to the order?
+
+It was saved as open before the payment. After the restart the checkout asks payments for the result and finishes the
+order. My test kills the process with SIGKILL in the middle of the payment and expects one payment and one shipment.
+
+### 30. Why not simply repeat the payment after a crash?
+
+It could charge the customer twice, and it would need the card number, which must not be stored. Asking for the result is
+safe as often as you like.
+
+### 31. What does a crash do to a trace?
+
+The spans of the killed process are lost, because they are sent when they end. The trace id was saved with the order, so
+the later work still belongs to the same trace. The gap itself shows where the process died.
