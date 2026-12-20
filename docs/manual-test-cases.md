@@ -3,7 +3,7 @@
 The stack tests (`tests/stack`) written out for a run by hand. A test checks that both lists have
 the same ids.
 
-**Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709; each variant then has a folder in `reports/`.
+**Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709 and TC-719; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
 
 | ID | Title | Priority |
@@ -26,6 +26,7 @@ the same ids.
 | TC-716 | A missing metric makes the dashboard look perfect | High |
 | TC-717 | A counter without a zero hides all first events | High |
 | TC-718 | Coarse buckets show a wrong time | Medium |
+| TC-719 | An extra span blocks only the strict journey | Medium |
 
 ### TC-701 Healthy services meet the contract
 
@@ -147,3 +148,10 @@ the same ids.
 |---|---|---|
 | 1 | Read "Checkout time (p95)" for `coarse-buckets` | 4.75 s |
 | 2 | Compare the other panels with `healthy` | The same |
+
+### TC-719 An extra span blocks only the strict journey
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | `telemetrycheck reports/leftover-span` | `BLOCKED` with one violation, for "paid order" |
+| 2 | Read the column "Spans in trace" | 6 instead of 5 in four journeys; the other three are allowed to have it |

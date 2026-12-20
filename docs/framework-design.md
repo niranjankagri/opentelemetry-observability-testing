@@ -38,6 +38,10 @@ pictures: a screenshot would only prove that something was drawn.
 **Each layer has a defect that only it can find.** The contract finds a leaked card number, the alert run finds the
 missing zero, the dashboard run finds wrong histogram limits. That is the reason to have all three.
 
+**Strict is a choice per journey.** If every journey refused unknown spans, each update of an instrumentation library
+could turn the gate red without a defect, and a gate that cries wolf gets switched off. So the strict check is used
+where extra spans cost the most, and a failure there is worth a look.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -55,7 +59,7 @@ CI accepts only code 1 from a broken variant. Otherwise a crash of the gate woul
 | `journey-status` | a journey got the wrong HTTP status |
 | `span-missing`, `span-duplicate` | an expected span is not there exactly once |
 | `span-parent`, `span-kind`, `span-status`, `span-attribute` | a span is there but wrong |
-| `span-unexpected` | a service took part that must stay out of the journey |
+| `span-unexpected` | a service took part that must stay out of the journey, or a strict journey has a span that the contract does not name |
 | `stray-trace` | spans belong to a trace that no journey started |
 | `metric-total` | a series did not grow by the expected number |
 | `metric-unit`, `metric-attribute` | a metric has another unit or an undeclared attribute |

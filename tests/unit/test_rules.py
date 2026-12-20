@@ -144,6 +144,33 @@ def test_service_that_must_stay_out_of_a_journey(contract: Contract, healthy: Sn
     assert [(v.rule, v.where) for v in violations] == [("span-unexpected", "invalid order")]
 
 
+@pytest.mark.parametrize(("strict", "expected"), [(True, ["span-unexpected"]), (False, [])])
+def test_only_a_strict_journey_refuses_unknown_spans(
+    contract: Contract, healthy: Snapshot, runs: list[JourneyRun], strict: bool, expected: list[str]
+) -> None:
+    paid = runs[0].trace_id
+    extra = tuple(Span("checkout", "SELECT stock", paid, i * 16, "c" * 16, "CLIENT", "UNSET") for i in "ab")
+    journeys = (replace(contract.journeys[0], strict=strict), *contract.journeys[1:])
+
+    violations = check(replace(contract, journeys=journeys), replace(healthy, spans=(*healthy.spans, *extra)), runs)
+
+    # Two spans with the same name are one line in the report
+    assert [v.rule for v in violations] == expected
+    assert all("found 2" in v.message for v in violations)
+
+
+def test_strict_journey_reports_a_forbidden_service_once(
+    contract: Contract, healthy: Snapshot, runs: list[JourneyRun]
+) -> None:
+    rejected = runs[-1]
+    extra = Span("payments", "POST /payments", rejected.trace_id, "a" * 16, rejected.span_id, "SERVER", "UNSET")
+    journeys = (*contract.journeys[:-1], replace(contract.journeys[-1], strict=True))
+
+    violations = check(replace(contract, journeys=journeys), replace(healthy, spans=(*healthy.spans, extra)), runs)
+
+    assert [v.rule for v in violations] == ["span-unexpected"]
+
+
 def test_wrong_http_status_is_reported(contract: Contract, healthy: Snapshot, runs: list[JourneyRun]) -> None:
     violations = check(contract, healthy, [replace(runs[0], status=500), *runs[1:]])
     assert [v.rule for v in violations] == ["journey-status"]

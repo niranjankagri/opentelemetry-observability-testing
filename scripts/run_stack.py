@@ -38,7 +38,10 @@ VARIANTS: dict[str, dict[str, str]] = {
     "lost-context": {"PAYMENTS_PROPAGATORS": "baggage"},
     **{
         name: {"TELEMETRY_DEFECT": name}
-        for name in ("missing-metric", "swallowed-error", "leaked-data", "uncorrelated-logs", "high-cardinality")
+        for name in (
+            *("missing-metric", "swallowed-error", "leaked-data"),
+            *("uncorrelated-logs", "high-cardinality", "leftover-span"),
+        )
     },
 }
 
