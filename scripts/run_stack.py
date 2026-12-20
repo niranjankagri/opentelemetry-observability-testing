@@ -39,7 +39,7 @@ VARIANTS: dict[str, dict[str, str]] = {
     **{
         name: {"TELEMETRY_DEFECT": name}
         for name in (
-            *("missing-metric", "swallowed-error", "leaked-data"),
+            *("missing-metric", "swallowed-error", "leaked-data", "leaked-credentials"),
             *("uncorrelated-logs", "high-cardinality", "leftover-span"),
         )
     },

@@ -5,7 +5,7 @@ Questions this project can answer with running code.
 ### 1. Why test telemetry at all?
 
 Because nobody notices that it is broken until an incident, when it is needed. A lost trace context or an uncounted
-error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all seven broken variants
+error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all eight broken variants
 answer every request correctly.
 
 ### 2. What are traces, metrics and logs each good for?
@@ -27,7 +27,7 @@ missing afterwards was never sent.
 
 ### 5. How do you know the gate itself works?
 
-Each rule has a unit test that changes one thing in a recorded healthy run. Seven broken variants of the real services
+Each rule has a unit test that changes one thing in a recorded healthy run. Eight broken variants of the real services
 must be blocked for exactly their own reason. CI also insists on exit code 1: code 2 means the gate could not judge.
 
 ### 6. What is high cardinality, and why is it a defect?
@@ -44,8 +44,8 @@ redaction step in the Collector is a useful second line, but it would hide the m
 
 ### 8. Why does the card detector use a check digit?
 
-Telemetry is full of long numbers such as timestamps. The Luhn check removes most false alarms, and a gate with many
-false alarms gets switched off.
+Telemetry is full of long numbers, and the Luhn check removes nine out of ten. That is not enough: one in ten timestamps
+passes it by chance. So the first digit counts too. Payment cards start with 2 to 6, today's timestamps with 1.
 
 ### 9. Is a declined card an error?
 
@@ -105,3 +105,9 @@ while customers pay for orders that failed.
 Not everywhere. A library update may add a harmless span, and the pipeline would be red without a defect. For the
 journey with the most traffic it is worth it: a forgotten debug span costs money with every order. So strict is a switch
 per journey.
+
+### 20. How do you find secrets without many false alarms?
+
+By looking for what makes them special, not for "long random text", because every trace id is long random text. Many
+providers give their keys a fixed prefix, a JWT has two JSON parts, an IBAN has a length per country and check digits.
+Every detector is tested with similar harmless values and with thousands of random ids.

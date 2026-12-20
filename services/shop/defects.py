@@ -6,6 +6,7 @@ service gets OTEL_PROPAGATORS=baggage, a list that forgets "tracecontext", so it
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -35,6 +36,20 @@ class LeakedData(CheckoutSignals):
 
     def log(self, level: int, outcome: str, order: Order | None) -> None:
         details = {"customer": order.email, "request": f"card={order.card}"} if order else {}
+        self.logger.log(level, "order finished", extra={ORDER_OUTCOME: outcome, **details})
+
+
+class LeakedCredentials(CheckoutSignals):
+    """Logs the session and the key of the payment provider. Both are made up, and put together here, so that no
+    secret scanner mistakes this file for a real leak."""
+
+    session = ".".join(
+        base64.urlsafe_b64encode(p).decode().rstrip("=") for p in (b'{"alg":"none"}', b'{"sub":"42"}', b"")
+    )
+    provider_key = "_".join(("sk", "test", "0" * 24))
+
+    def log(self, level: int, outcome: str, order: Order | None) -> None:
+        details = {"session": self.session, "provider": f"key={self.provider_key}"}
         self.logger.log(level, "order finished", extra={ORDER_OUTCOME: outcome, **details})
 
 
@@ -85,6 +100,7 @@ VARIANTS: dict[str, type[CheckoutSignals]] = {
     "missing-metric": MissingMetric,
     "swallowed-error": SwallowedError,
     "leaked-data": LeakedData,
+    "leaked-credentials": LeakedCredentials,
     "uncorrelated-logs": UncorrelatedLogs,
     "high-cardinality": HighCardinality,
     "leftover-span": LeftoverSpan,

@@ -16,7 +16,7 @@ parent is the test's own span, which is not exported.)*
 
 ## What it proves
 
-The same five journeys run against the healthy services and against seven variants with one deliberate telemetry defect
+The same five journeys run against the healthy services and against eight variants with one deliberate telemetry defect
 each. **In every variant the services still give the customer the right answer**, so functional tests stay green. The
 gate must block each one, for exactly its own reason:
 
@@ -27,6 +27,7 @@ gate must block each one, for exactly its own reason:
 | `missing-metric` | orders with a failed payment are not counted | `metric-total` |
 | `swallowed-error` | the failed payment step is not marked as an error | `span-status`, `span-attribute` |
 | `leaked-data` | email address and card number in a log record | `sensitive-data` |
+| `leaked-credentials` | a session token and an API key in a log record | `sensitive-data` |
 | `uncorrelated-logs` | logs without a trace id | `log-uncorrelated` |
 | `high-cardinality` | the order id on a metric: a new time series for every order | `metric-attribute` |
 | `leftover-span` | a forgotten debug span in every order | `span-unexpected`, in the strict journey only |
@@ -156,8 +157,9 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 ## Limits
 
 - Strict mode covers spans only. Extra metrics or log records are allowed in every journey.
-- The detectors look for card numbers, email addresses and bearer tokens, plus forbidden attribute names. Names,
-  addresses or other free text are not recognised.
+- The detectors know card numbers, email addresses, international phone numbers, IBANs of the SEPA countries, bearer
+  tokens, JWTs and the API keys of five large providers. Names, postal addresses, national phone numbers and other keys
+  are not recognised; forbidden attribute names cover part of that.
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs
   in the pipeline, not there.
 - The backends are only checked for the healthy run and only for "is it there". The way from a firing

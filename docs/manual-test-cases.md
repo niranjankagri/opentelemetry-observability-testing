@@ -3,7 +3,7 @@
 The stack tests (`tests/stack`) written out for a run by hand. A test checks that both lists have
 the same ids.
 
-**Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709 and TC-719; each variant then has a folder in `reports/`.
+**Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
 
 | ID | Title | Priority |
@@ -27,6 +27,7 @@ the same ids.
 | TC-717 | A counter without a zero hides all first events | High |
 | TC-718 | Coarse buckets show a wrong time | Medium |
 | TC-719 | An extra span blocks only the strict journey | Medium |
+| TC-720 | Leaked credentials are named but not repeated | High |
 
 ### TC-701 Healthy services meet the contract
 
@@ -155,3 +156,10 @@ the same ids.
 |---|---|---|
 | 1 | `telemetrycheck reports/leftover-span` | `BLOCKED` with one violation, for "paid order" |
 | 2 | Read the column "Spans in trace" | 6 instead of 5 in four journeys; the other three are allowed to have it |
+
+### TC-720 Leaked credentials are named but not repeated
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Search `reports/leaked-credentials/telemetry.jsonl` for `eyJ` and `sk_test_` | Found: the leak is real (the values are made up) |
+| 2 | `telemetrycheck reports/leaked-credentials` | `BLOCKED`: a `jwt` in `session` and an `api-key` in `provider`, 5 times each, without the values |

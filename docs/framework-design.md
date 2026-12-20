@@ -42,6 +42,21 @@ missing zero, the dashboard run finds wrong histogram limits. That is the reason
 could turn the gate red without a defect, and a gate that cries wolf gets switched off. So the strict check is used
 where extra spans cost the most, and a failure there is worth a look.
 
+**A detector needs a sign that harmless values do not have.** Telemetry is full of ids and timestamps, and one false
+alarm per week is enough to get a gate switched off.
+
+| Detector | The sign |
+|---|---|
+| `card-number` | first digit 2 to 6, 13 to 19 digits, valid check digit |
+| `iban` | country of the SEPA area, the exact length for that country, valid check digits |
+| `phone-number` | international form with `+`, 9 to 15 digits |
+| `email-address` | `@` and a domain with a dot |
+| `jwt` | two parts that are JSON objects in base64 |
+| `bearer-token` | the word "bearer" followed by a token |
+| `api-key` | the fixed prefix of AWS, GitHub, Stripe, Slack or Google, or the header of a private key |
+
+A unit test runs every detector over thousands of random UUIDs, trace ids and timestamps.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -86,8 +101,17 @@ cannot switch a rule off.
 1. Add it to `dashboards/checkout.json`, or export the dashboard from Grafana. Keep the `uid` and use instant queries.
 2. Add its title and the true value to `tests/stack/test_dashboard.py`. A panel without an expectation fails the tests.
 
+## Add a detector
+
+1. Add a function to `DETECTORS` in `src/telemetrycheck/sensitive.py` and its name to `contracts/checkout.toml`.
+2. Add values that it must find, and similar values that it must not, to `test_detectors`. Join made-up secrets with
+   `fake(...)`, or a secret scanner reports the test file.
+
 ## Found while building it
 
+- The first card detector relied on the check digit alone. One in ten timestamps in milliseconds or nanoseconds passes
+  that check by chance, so a service that logs a timestamp would have failed the gate at random. The first digit tells
+  them apart.
 - `shop.checkout.duration` used the default histogram limits (0, 5, 10, 25, ...), which fit milliseconds, with a metric
   in seconds. The p95 panel showed 4.75 s for every mix of orders. It is now a broken variant, `coarse-buckets`.
 - `OTEL_PROPAGATORS=none` is a valid setting, but with opentelemetry-instrumentation-flask 0.67b2 every traced request

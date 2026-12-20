@@ -9,7 +9,7 @@
 # Personal data must not appear in any attribute, log message, span name or event, from any service.
 [sensitive]
 forbidden_keys = ["*email*", "*password*", "*card*", "*authorization*"]
-detectors = ["card-number", "email-address", "bearer-token"]
+detectors = ["card-number", "email-address", "phone-number", "iban", "bearer-token", "jwt", "api-key"]
 
 # The only attributes each metric may have. Anything else (an order id, say) creates a new time series per value.
 [[metric]]
