@@ -13,6 +13,7 @@ from opentelemetry.instrumentation.flask import FlaskInstrumentor
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 
 from shop import defects
+from shop.cancellation import Cancellation
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
 from shop.recovery import Recovery
@@ -49,13 +50,16 @@ def create_app(
     recovery = Recovery(store, relay, signals, payments_url)
     # All places where an order can wait. If the queue is down, new orders stay in the outbox and the number grows
     signals.watch_waiting(lambda: len(recovery.orders) + store.unsent() + queue.waiting())
+    cancellation = Cancellation(store, signals, payments_url)
+    signals.watch_cancellations(lambda: len(store.cancellations()))
 
     def shutdown() -> None:
         recovery.stop()
+        cancellation.stop()
         relay.stop()
         telemetry.shutdown()
 
-    app.extensions |= {"shutdown": shutdown, "relay": relay, "recovery": recovery}
+    app.extensions |= {"shutdown": shutdown, "relay": relay, "recovery": recovery, "cancellation": cancellation}
 
     @app.get("/health")
     def health() -> ResponseReturnValue:
@@ -69,27 +73,30 @@ def create_app(
         if order:
             trace = signals.trace_fields()
             store.save_open(order.id, order.amount_cents, trace)
-            outcome = charge(order)
-            store.finish(order.id, outcome, trace)
+            outcome, unclear = charge(order)
+            store.finish(order.id, outcome, trace, cancel=unclear)
             relay.wake.set()
+            cancellation.wake.set()
         signals.finished(outcome, time.perf_counter() - started, order)
         return {"outcome": outcome, "order_id": order.id if order else None}, STATUS[outcome]
 
-    def charge(order: Order) -> str:
+    def charge(order: Order) -> tuple[str, bool]:
+        """The outcome, and whether it is unclear: then the card may be charged although the order failed."""
         with signals.charging(order) as span:
             body = {"order_id": order.id, "amount_cents": order.amount_cents, "card": order.card}
             try:
                 response = requests.post(f"{payments_url}/payments", json=body, timeout=timeout)
             except requests.Timeout:
                 signals.charge_failed(span, "timeout")
-                return "payment_timeout"
+                return "payment_timeout", True
             except requests.ConnectionError:
                 signals.charge_failed(span, "connection")
-                return "payment_unavailable"
+                return "payment_unavailable", True
             if response.status_code >= 500:
                 signals.charge_failed(span, str(response.status_code))
-                return "payment_unavailable"
-            return "paid" if response.ok else "declined"
+                # 503 is a clear answer: nothing was charged. After any other error nobody knows
+                return "payment_unavailable", response.status_code != 503
+            return ("paid" if response.ok else "declined"), False
 
     return app
 

@@ -25,6 +25,13 @@ still be on its way.
 **Recovered orders have their own counter.** `OrdersNotCounted` compares the answered requests with `shop.orders`. A
 recovered order was never answered, so in that counter it would hide one order that is really missing.
 
+**Cancel instead of asking first.** After a timeout the checkout could ask for the result and then refund. Between the two
+the payment can still change. One request that payments can apply at any moment has no such gap, and it can be repeated.
+Inside payments a lock makes sure that either the payment or the cancellation refunds, never both.
+
+**A clear "no" is not cancelled.** 503 and a declined card say that nothing was charged. A timeout, a lost connection and
+any other server error say nothing, so only these lead to a cancellation.
+
 **At least once, plus recognising repeats.** A message is deleted from the outbox after it was sent, never before. A crash
 in between sends it twice. Losing an order is worse than a repeated message, and shipping can recognise a repeat.
 

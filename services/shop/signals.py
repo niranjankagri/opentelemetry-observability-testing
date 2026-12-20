@@ -95,6 +95,17 @@ class CheckoutSignals:
         self.logger.warning("order recovered", extra={ORDER_ID: order_id, ORDER_OUTCOME: outcome})
 
     @contextmanager
+    def cancelling(self, order_id: str, trace: dict[str, str]) -> Iterator[Span]:
+        """The span around one request to cancel a payment, in the trace of the failed order."""
+        with self.tracer.start_as_current_span(
+            "checkout.cancel", propagate.extract(trace), attributes={ORDER_ID: order_id}
+        ) as span:
+            yield span
+
+    def cancelled(self, order_id: str) -> None:
+        self.logger.info("payment cancelled", extra={ORDER_ID: order_id})
+
+    @contextmanager
     def sending(self, message: dict[str, str]) -> Iterator[dict[str, str]]:
         """The span around one attempt to send a message of the outbox. It continues the trace that was saved with the
         order, because the request is over by now. Yields the fields that carry the trace on to shipping.
@@ -113,16 +124,18 @@ class CheckoutSignals:
 
     def watch_waiting(self, waiting: Callable[[], int]) -> None:
         """Reports the waiting orders from this side, because a shipping service that is down cannot report anything."""
+        self.watch("shop.shipping.waiting", "Orders that are paid, or perhaps paid, and not shipped yet", waiting)
+
+    def watch_cancellations(self, waiting: Callable[[], int]) -> None:
+        self.watch("shop.cancellations.waiting", "Failed orders whose payment is not cancelled yet", waiting)
+
+    def watch(self, name: str, description: str, value: Callable[[], int]) -> None:
+        """A number that is read at every export."""
 
         def observe(_: CallbackOptions) -> Iterable[Observation]:
-            return [Observation(waiting())]
+            return [Observation(value())]
 
-        self.meter.create_observable_gauge(
-            "shop.shipping.waiting",
-            [observe],
-            unit="{order}",
-            description="Orders that are paid, or perhaps paid, and not shipped yet",
-        )
+        self.meter.create_observable_gauge(name, [observe], unit="{order}", description=description)
 
     def finished(self, outcome: str, seconds: float, order: Order | None) -> None:
         """Counts the order and logs its outcome. `order` is None when the request was rejected as invalid."""
@@ -150,6 +163,8 @@ class PaymentSignals:
         self.payments = meter.create_counter("shop.payments", unit="{payment}", description="Payments by outcome")
         for outcome in PAYMENT_OUTCOMES:
             self.payments.add(0, {PAYMENT_OUTCOME: outcome})
+        self.refunds = meter.create_counter("shop.refunds", unit="{refund}", description="Payments given back")
+        self.refunds.add(0)
         self.logger = telemetry.logger()
 
     @contextmanager
@@ -166,6 +181,10 @@ class PaymentSignals:
         self.payments.add(1, {PAYMENT_OUTCOME: outcome})
         level = logging.ERROR if outcome == "unavailable" else logging.INFO
         self.logger.log(level, "payment finished", extra={ORDER_ID: order_id, PAYMENT_OUTCOME: outcome})
+
+    def refunded(self, order_id: str) -> None:
+        self.refunds.add(1)
+        self.logger.info("payment refunded", extra={ORDER_ID: order_id})
 
 
 class ShippingSignals:

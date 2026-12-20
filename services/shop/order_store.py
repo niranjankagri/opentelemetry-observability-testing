@@ -1,4 +1,4 @@
-"""The database of the checkout: the orders, and the messages about them that still have to be sent (outbox)."""
+"""The database of the checkout: the orders, and what still has to be done for them: messages and cancellations."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, status TEXT NOT NULL, trace TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS outbox (position INTEGER PRIMARY KEY, message TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cancellations (order_id TEXT PRIMARY KEY, trace TEXT NOT NULL);
 """
 
 
@@ -37,9 +38,9 @@ class OrderStore:
         with self.transaction() as database:
             database.execute("INSERT INTO orders VALUES (?, ?, 'open', ?)", (order_id, amount_cents, json.dumps(trace)))
 
-    def finish(self, order_id: str, outcome: str, trace: dict[str, str]) -> None:
-        """The result of the payment and, if it was paid, the message for shipping: there is never one without the
-        other. An order is finished only once.
+    def finish(self, order_id: str, outcome: str, trace: dict[str, str], cancel: bool = False) -> None:
+        """The result of the payment and what follows from it: the message for shipping, or `cancel` for the payment.
+        There is never one without the other. An order is finished only once.
         """
         with self.transaction() as database:
             changed = database.execute(
@@ -48,6 +49,18 @@ class OrderStore:
             if changed and outcome == "paid":
                 message = {"order_id": order_id, **trace}
                 database.execute("INSERT INTO outbox (message) VALUES (?)", (json.dumps(message),))
+            elif changed and cancel:
+                database.execute("INSERT INTO cancellations VALUES (?, ?)", (order_id, json.dumps(trace)))
+
+    def cancellations(self) -> dict[str, dict[str, str]]:
+        """Failed orders whose payment still has to be cancelled, with their trace."""
+        with self.transaction() as database:
+            rows = database.execute("SELECT order_id, trace FROM cancellations ORDER BY rowid").fetchall()
+        return {order_id: json.loads(trace) for order_id, trace in rows}
+
+    def cancelled(self, order_id: str) -> None:
+        with self.transaction() as database:
+            database.execute("DELETE FROM cancellations WHERE order_id = ?", (order_id,))
 
     def open_orders(self) -> dict[str, dict[str, str]]:
         """Orders whose payment has no result yet, with their trace."""

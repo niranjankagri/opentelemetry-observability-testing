@@ -52,9 +52,7 @@ def main() -> int:
             raise RuntimeError(f"The customer should have lost the connection, got {error or call.result()}")
         stack.compose("start", "checkout")
         afterwards = wait_for_status(stack, {"paid", "declined", "payment_unavailable", "payment_timeout"})
-        # In the direction of the data, so that everything is done and sent
-        stack.compose("stop", "--timeout", "20", "checkout", "payments")
-        stack.compose("stop", "--timeout", "20", "shipping")
+        stack.stop_services()
         stack.compose("stop", "--timeout", "20", "collector")
         result = {"trace_id": trace_id, "during_payment": during_payment, "afterwards": afterwards}
         (stack.out / "crash.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

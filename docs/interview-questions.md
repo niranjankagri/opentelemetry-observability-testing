@@ -168,3 +168,18 @@ safe as often as you like.
 
 The spans of the killed process are lost, because they are sent when they end. The trace id was saved with the order, so
 the later work still belongs to the same trace. The gap itself shows where the process died.
+
+### 32. The payment timed out. Was the customer charged?
+
+Nobody knows at that moment, and that is the point: a timeout is not a "no". The checkout cancels the payment, and
+payments refunds it if the card was charged. The cancellation is saved first and repeated until it is confirmed.
+
+### 33. What makes a request safe to repeat?
+
+The second one must change nothing. Payments remembers which orders were cancelled and refunds only the first time. It
+also refuses a payment that arrives after its cancellation.
+
+### 34. How do you test that repeated requests do no harm?
+
+Freeze the other service instead of stopping it. Connections are still accepted, so the repeated requests pile up and all
+arrive when it goes on. My test counts several cancellations and exactly one refund.

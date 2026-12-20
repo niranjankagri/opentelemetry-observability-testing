@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-729, `python scripts/run_crash.py` for TC-730 and TC-731; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-729, TC-732 and TC-733, `python scripts/run_crash.py` for TC-730 and TC-731; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -23,7 +23,7 @@ the same ids.
 | TC-712 | A counter without a zero hides the first failure of each kind | High |
 | TC-713 | Customers see the same errors in every variant | Medium |
 | TC-714 | Every panel shows what really happened | High |
-| TC-715 | The dashboard shows customers charged without an order | High |
+| TC-715 | Nobody is charged without an order | High |
 | TC-716 | A missing metric makes the dashboard look perfect | High |
 | TC-717 | A counter without a zero hides all first events | High |
 | TC-718 | Coarse buckets show a wrong time | Medium |
@@ -40,13 +40,15 @@ the same ids.
 | TC-729 | A queue outage loses no order and ships none twice | High |
 | TC-730 | A crash during the payment loses no order | High |
 | TC-731 | The trace connects the order before and after the crash | Medium |
+| TC-732 | A refund that has to wait is noticed | High |
+| TC-733 | Many cancellations refund the payment once | High |
 
 ### TC-701 Healthy services meet the contract
 
 | # | Step | Expected result |
 |---|---|---|
 | 1 | `telemetrycheck reports/healthy` | `PASSED`, exit code 0 |
-| 2 | Read the journey table | "paid order" with 7 spans and 3 logs, three journeys with 5 and 2, "invalid order" with 1 and 1 |
+| 2 | Read the journey table | "paid order" with 7 spans and 3 logs, "payment timeout" with 8 and 4, "invalid order" with 1 and 1, the other two with 5 and 2 |
 
 ### TC-702 Broken telemetry is blocked for its own reason
 
@@ -72,13 +74,13 @@ the same ids.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Open `reports/healthy/backends.json`, part `traces` | One trace per journey |
-| 2 | Count its spans | 7 for "paid order", 1 for "invalid order", 5 for the others |
+| 2 | Count its spans | 7 for "paid order", 8 for "payment timeout", 1 for "invalid order", 5 for the others |
 
 ### TC-706 Loki finds the logs of a journey by trace id
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | Same file, part `logs` (the query filters by `trace_id`) | 3 records for "paid order", 1 for "invalid order", 2 for the others |
+| 1 | Same file, part `logs` (the query filters by `trace_id`) | 3 records for "paid order", 4 for "payment timeout", 1 for "invalid order", 2 for the others |
 
 ### TC-707 Prometheus counts one order per outcome
 
@@ -136,11 +138,12 @@ the same ids.
 | 2 | Payments | authorized 3, declined 1, unavailable 1 |
 | 3 | The other panels | Failed payments 50 %, p95 between 1 and 2.5 s, orders not counted 0 |
 
-### TC-715 The dashboard shows customers charged without an order
+### TC-715 Nobody is charged without an order
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | Read "Charged without an order" for `healthy` | 2, one for each timeout |
+| 1 | Read "Charged without an order" for `healthy` | 0: both timeouts were charged and refunded |
+| 2 | Read it for `late-counter` | 1, because a paid order is missing in the metric |
 
 ### TC-716 A missing metric makes the dashboard look perfect
 
@@ -250,3 +253,17 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 |---|---|---|
 | 1 | Search `reports/crash/telemetry.jsonl` for the `trace_id` from `crash.json` | One `payments.authorize`, several `checkout.recover`, one `process paid-orders` |
 | 2 | Look for `POST /orders` of the checkout | Missing: the killed process could not send it |
+
+### TC-732 A refund that has to wait is noticed
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `order` in `reports/delivery/payments-frozen/delivery.json` | HTTP 504 |
+| 2 | Read the messages to `tickets` | `RefundOverdue` with the status `firing`, later with `resolved` |
+
+### TC-733 Many cancellations refund the payment once
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Count the spans `checkout.cancel` in `reports/delivery/payments-frozen/telemetry.jsonl` | Several with an error, one without |
+| 2 | Read the logs of `payments` | "payment finished" and "payment refunded", each once |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 from flask import Flask, request
@@ -28,6 +29,9 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
 
     # By order. A real card processor keeps them for good
     results: dict[str, str] = {}
+    cancelled: set[str] = set()
+    # A payment can end in the moment in which it is cancelled. Exactly one of the two must refund it
+    lock = threading.Lock()
 
     app = Flask("payments")
     app.extensions["shutdown"] = telemetry.shutdown
@@ -42,11 +46,19 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
     @app.post("/payments")
     def pay() -> ResponseReturnValue:
         body = request.get_json()
-        results[body["order_id"]] = "processing"
-        with signals.authorizing(body["order_id"]) as span:
+        order_id = body["order_id"]
+        with lock:
+            if order_id in cancelled:  # the cancellation was faster
+                return {"outcome": "cancelled"}, 409
+            results[order_id] = "processing"
+        with signals.authorizing(order_id) as span:
             outcome = authorize(body["card"])
-            results[body["order_id"]] = outcome
-            signals.finished(span, body["order_id"], outcome)
+            with lock:
+                results[order_id] = outcome
+                refund = outcome == "authorized" and order_id in cancelled
+            signals.finished(span, order_id, outcome)
+            if refund:
+                signals.refunded(order_id)
         return {"outcome": outcome}, STATUS[outcome]
 
     @app.get("/payments/<order_id>")
@@ -54,6 +66,18 @@ def create_app(telemetry: Telemetry | None = None) -> Flask:
         """For a checkout that did not get the answer. It charges nothing."""
         outcome = results.get(order_id)
         return {"outcome": outcome or "unknown"}, 200 if outcome else 404
+
+    @app.delete("/payments/<order_id>")
+    def cancel(order_id: str) -> ResponseReturnValue:
+        """After this nobody pays for the order: a finished payment is refunded, a running one when it ends, and one
+        that arrives later is refused. Safe to repeat.
+        """
+        with lock:
+            refund = order_id not in cancelled and results.get(order_id) == "authorized"
+            cancelled.add(order_id)
+        if refund:
+            signals.refunded(order_id)
+        return {"outcome": "cancelled"}, 200
 
     def authorize(card: str) -> str:
         if card == SLOW_CARD:
