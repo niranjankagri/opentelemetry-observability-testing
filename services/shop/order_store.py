@@ -3,35 +3,21 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
-from pathlib import Path
 
+from shop.database import Database
 from shop.order_queue import Message
 
-TABLES = """
-CREATE TABLE IF NOT EXISTS orders (
-    id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, status TEXT NOT NULL, trace TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS outbox (position INTEGER PRIMARY KEY, message TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS cancellations (order_id TEXT PRIMARY KEY, trace TEXT NOT NULL);
-"""
 
+class OrderStore(Database):
+    """The orders and their follow-up work are in the same database, so one transaction covers both."""
 
-class OrderStore:
-    """SQLite keeps the example small. What matters is that the orders and the outbox are in the same database."""
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = path
-        with self.transaction() as database:
-            database.executescript(TABLES)
-
-    @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Everything inside is saved, or nothing. One connection each, because requests and relay are threads."""
-        with closing(sqlite3.connect(self.path)) as database, database:
-            yield database
+    tables = """
+    CREATE TABLE IF NOT EXISTS orders (
+        id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, status TEXT NOT NULL, trace TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS outbox (position INTEGER PRIMARY KEY, message TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS cancellations (order_id TEXT PRIMARY KEY, trace TEXT NOT NULL);
+    """
 
     def save_open(self, order_id: str, amount_cents: int, trace: dict[str, str]) -> None:
         """Before the payment, so that a crash cannot lose a paid order. Card and email are never stored."""

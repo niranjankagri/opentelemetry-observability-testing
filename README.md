@@ -247,11 +247,11 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 - A customer whose checkout crashed gets no answer, even if the order is shipped later. A real shop would send an email.
 - A refund is only a number in the stand-in for payments. A real one takes days and can fail itself.
 - A cancelled order stays failed, also when the payment would have worked. The customer has to order again.
-- The stand-in for payments keeps its results in memory. If it restarts at the same time, the result is gone.
 - Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
 - If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue
   is back, only the orders in its outbox count as waiting.
-- The outbox is a SQLite file inside the container: it survives a restart, but not a new container.
+- The databases of the checkout and of payments are files inside the containers: they survive a restart, but not a new
+  container.
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
 - A failure in the first second after a start, before the zeros were exported, can still be missed by an alert
