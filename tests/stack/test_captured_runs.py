@@ -30,6 +30,7 @@ EXPECTED = {
     "leaked-data": {"sensitive-data"},
     "uncorrelated-logs": {"log-uncorrelated"},
     "high-cardinality": {"metric-attribute"},
+    "leftover-span": {"span-unexpected"},
 }
 
 
@@ -48,6 +49,13 @@ def test_tc701_healthy_services_meet_the_contract(contract: Contract) -> None:
 def test_tc702_broken_telemetry_is_blocked_for_its_own_reason(contract: Contract, variant: str) -> None:
     _, _, violations = judge(contract, REPORTS / variant)
     assert {violation.rule for violation in violations} == EXPECTED[variant]
+
+
+def test_tc719_an_extra_span_blocks_only_the_strict_journey(contract: Contract) -> None:
+    """Four journeys have the leftover span. Only the strict one may not have it."""
+    snapshot, _, violations = judge(contract, REPORTS / "leftover-span")
+    assert sum(span.name == "debug: before payment" for span in snapshot.spans) == 4
+    assert [v.where for v in violations] == [journey.name for journey in contract.journeys if journey.strict]
 
 
 def test_tc703_every_variant_has_an_expectation() -> None:

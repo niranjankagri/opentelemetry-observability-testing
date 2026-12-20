@@ -61,6 +61,8 @@ class Journey:
     metric: tuple[MetricIncrease, ...]
     log: tuple[LogRule, ...]
     absent_services: tuple[str, ...] = ()
+    # Also refuse spans that the contract does not name
+    strict: bool = False
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,7 @@ Questions this project can answer with running code.
 ### 1. Why test telemetry at all?
 
 Because nobody notices that it is broken until an incident, when it is needed. A lost trace context or an uncounted
-error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all six broken variants
+error changes nothing for the customer, so functional tests stay green. TC-704 shows this: all seven broken variants
 answer every request correctly.
 
 ### 2. What are traces, metrics and logs each good for?
@@ -27,7 +27,7 @@ missing afterwards was never sent.
 
 ### 5. How do you know the gate itself works?
 
-Each rule has a unit test that changes one thing in a recorded healthy run. Six broken variants of the real services
+Each rule has a unit test that changes one thing in a recorded healthy run. Seven broken variants of the real services
 must be blocked for exactly their own reason. CI also insists on exit code 1: code 2 means the gate could not judge.
 
 ### 6. What is high cardinality, and why is it a defect?
@@ -99,3 +99,9 @@ same, and the estimate lands near 5 s. The limits must fit the unit and the time
 
 One that compares two systems, such as authorized payments minus paid orders. Each service can look healthy on its own
 while customers pay for orders that failed.
+
+### 19. Should a telemetry contract refuse everything it does not know?
+
+Not everywhere. A library update may add a harmless span, and the pipeline would be red without a defect. For the
+journey with the most traffic it is worth it: a forgotten debug span costs money with every order. So strict is a switch
+per journey.

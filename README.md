@@ -16,7 +16,7 @@ parent is the test's own span, which is not exported.)*
 
 ## What it proves
 
-The same five journeys run against the healthy services and against six variants with one deliberate telemetry defect
+The same five journeys run against the healthy services and against seven variants with one deliberate telemetry defect
 each. **In every variant the services still give the customer the right answer**, so functional tests stay green. The
 gate must block each one, for exactly its own reason:
 
@@ -29,6 +29,7 @@ gate must block each one, for exactly its own reason:
 | `leaked-data` | email address and card number in a log record | `sensitive-data` |
 | `uncorrelated-logs` | logs without a trace id | `log-uncorrelated` |
 | `high-cardinality` | the order id on a metric: a new time series for every order | `metric-attribute` |
+| `leftover-span` | a forgotten debug span in every order | `span-unexpected`, in the strict journey only |
 
 ## Do the alerts fire?
 
@@ -110,6 +111,10 @@ status = "ERROR"
 attributes = { "error.type" = "timeout" }
 ```
 
+A journey with `strict = true` also refuses spans that the contract does not name. Here that is the paid order, the
+journey with the most traffic: every extra span is stored and paid for with each order. The other journeys stay open,
+so that a library update that adds a span does not block a release.
+
 ## Run it
 
 Needs Docker and Python 3.13 or newer.
@@ -150,8 +155,7 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 
 ## Limits
 
-- The contract checks the signals it names. An extra span inside a journey is allowed, so that a library update that
-  adds one does not block a release.
+- Strict mode covers spans only. Extra metrics or log records are allowed in every journey.
 - The detectors look for card numbers, email addresses and bearer tokens, plus forbidden attribute names. Names,
   addresses or other free text are not recognised.
 - Every trace is sampled. With sampling in production, a single missing trace is normal, and this kind of check belongs

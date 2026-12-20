@@ -47,6 +47,12 @@ def spans(contract: Contract, snapshot: Snapshot, runs: Runs) -> Iterator[Violat
         for service in journey.absent_services:
             if any(span.service == service for span in trace):
                 yield Violation("span-unexpected", journey.name, f"`{service}` must not take part in this journey")
+        if journey.strict:
+            named = {rule.label for rule in journey.span}
+            # A service that must stay out is reported above, once
+            extra = Counter(s.label for s in trace if s.label not in named and s.service not in journey.absent_services)
+            for label, count in extra.items():
+                yield Violation("span-unexpected", journey.name, f"`{label}`: not in the contract, found {count}")
 
 
 def _compare_span(journey: Journey, rule: SpanRule, span: Span, by_id: dict[str, str]) -> Iterator[Violation]:

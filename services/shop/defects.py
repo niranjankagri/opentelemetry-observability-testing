@@ -6,6 +6,9 @@ service gets OTEL_PROPAGATORS=baggage, a list that forgets "tracecontext", so it
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from opentelemetry import context
 from opentelemetry.trace import Span
 
@@ -54,6 +57,16 @@ class HighCardinality(CheckoutSignals):
         self.duration.record(seconds, {ORDER_OUTCOME: outcome})
 
 
+class LeftoverSpan(CheckoutSignals):
+    """Still has a span from a debugging session. It harms nothing, but it is stored and paid for with every order."""
+
+    @contextmanager
+    def charging(self, order: Order) -> Iterator[Span]:
+        with super().charging(order) as span:
+            self.tracer.start_span("debug: before payment").end()
+            yield span
+
+
 class LateCounter(CheckoutSignals):
     """Leaves out the zeros. Every total is right, so the contract is met, but the first failure raises no alert."""
 
@@ -74,6 +87,7 @@ VARIANTS: dict[str, type[CheckoutSignals]] = {
     "leaked-data": LeakedData,
     "uncorrelated-logs": UncorrelatedLogs,
     "high-cardinality": HighCardinality,
+    "leftover-span": LeftoverSpan,
     "late-counter": LateCounter,
     "coarse-buckets": CoarseBuckets,
 }
