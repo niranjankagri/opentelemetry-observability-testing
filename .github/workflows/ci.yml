@@ -85,7 +85,7 @@ jobs:
       - name: Check which alert messages reach the pager and the tickets
         run: python scripts/run_delivery.py
 
-      - name: Kill the checkout during a payment and let it recover
+      - name: Kill the checkout during a payment and shipping after the parcel, and let them recover
         run: python scripts/run_crash.py
 
       - name: Stack tests (exact reasons, Jaeger, Prometheus, Loki, alerts, delivery, dashboard, crash)

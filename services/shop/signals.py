@@ -249,13 +249,10 @@ class MailerSignals:
 
 
 class ShippingSignals:
-    """Spans, metrics and logs of the shipping service."""
+    """Spans and logs of the shipping service. The shipments are counted by the carrier, which creates them."""
 
     def __init__(self, telemetry: Telemetry) -> None:
         self.tracer = telemetry.tracers.get_tracer("shop.shipping")
-        meter = telemetry.meters.get_meter("shop.shipping")
-        self.shipments = meter.create_counter("shop.shipments", unit="{shipment}", description="Orders shipped")
-        self.shipments.add(0)
         self.logger = telemetry.logger()
 
     @contextmanager
@@ -268,8 +265,23 @@ class ShippingSignals:
             yield span
 
     def shipped(self, order_id: str) -> None:
-        self.shipments.add(1)
         self.logger.info("order shipped", extra={ORDER_ID: order_id})
 
     def repeated(self, order_id: str) -> None:
         self.logger.info("order was already shipped", extra={ORDER_ID: order_id})
+
+    def carrier_failed(self, order_id: str) -> None:
+        self.logger.warning("carrier not reached, the order stays in the queue", extra={ORDER_ID: order_id})
+
+
+class CarrierSignals:
+    """The metric of the carrier service. A shipment is counted where the parcel is created, so a crash of shipping
+    after the parcel and before its answer neither counts it twice nor loses it."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        meter = telemetry.meters.get_meter("shop.carrier")
+        self.shipments = meter.create_counter("shop.shipments", unit="{shipment}", description="Parcels created")
+        self.shipments.add(0)
+
+    def created(self) -> None:
+        self.shipments.add(1)

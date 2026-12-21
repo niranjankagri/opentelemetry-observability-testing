@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-729, TC-732, TC-733, TC-735 and TC-736, `python scripts/run_crash.py` for TC-730, TC-731 and TC-734; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-729, TC-732, TC-733, TC-735 and TC-736, `python scripts/run_crash.py` for TC-730, TC-731, TC-734 and TC-737; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -45,6 +45,7 @@ the same ids.
 | TC-734 | The customer of a crashed order gets one email, and the address is forgotten | High |
 | TC-735 | The failure email waits until nothing is charged | High |
 | TC-736 | An email that has to wait is noticed and sent once | High |
+| TC-737 | A crash of shipping after the parcel ships the order once | High |
 
 ### TC-701 Healthy services meet the contract
 
@@ -240,7 +241,7 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Count the spans `send paid-orders` in `reports/delivery/queue-down/telemetry.jsonl` | One without an error, at least one with an error |
-| 2 | Read the last value of `shop.shipments` | 1 |
+| 2 | Read the last value of `shop.shipments` (counted by the carrier) | 1 |
 | 3 | Read the logs of `shipping` | "order shipped", then "order was already shipped" |
 
 ### TC-730 A crash during the payment loses no order
@@ -294,3 +295,12 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 | 2 | Read the messages to `tickets` | `EmailsWaiting` with the status `firing`, later with `resolved` |
 | 3 | Count the spans `checkout.notify` in `reports/delivery/mailer-frozen/telemetry.jsonl` | Several with an error, one without |
 | 4 | Read `emails`, the log "email sent" and the metric `shop.emails` | One `confirmed` email, one log, a total of 1 |
+
+### TC-737 A crash of shipping after the parcel ships the order once
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `reports/crash-shipping/crash.json` | HTTP 201, one order id in `parcels` |
+| 2 | Read the metric `shop.shipments` in `reports/crash-shipping/telemetry.jsonl` | A total of 1 |
+| 3 | Read the logs of `shipping` | Only "order was already shipped": the killed process logged nothing, the restarted one found the parcel |
+| 4 | Read the `POST /parcels` spans of the carrier in the trace of the order | One answered 201, one 200 |

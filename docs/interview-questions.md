@@ -202,3 +202,9 @@ It was `shop.email.kind`, holding only "confirmed" or "failed", and `*email*` is
 of adding an exception: an exception would let the next attribute with an address in it through too. A gate is only
 worth something if its owner follows it.
 
+### 38. Shipping crashed after the parcel was created. Does the customer get two parcels?
+
+No. The message is confirmed only after the carrier answered, so it comes again, and the carrier keeps one parcel per
+order id: the second request gets 200 instead of 201 and creates nothing. Confirming first would be worse, because a
+crash would then lose the order. My crash run slows the carrier's answer to ten seconds and kills shipping in between:
+one parcel, counted once. The rule behind it: whoever does the work recognises the repeat, because only it knows.

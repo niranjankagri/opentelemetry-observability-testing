@@ -3,7 +3,7 @@
 [![CI](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml/badge.svg)](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml)
 
 Functional tests tell you that a feature works. They do not tell you whether you could find out why it failed at
-three in the morning. This project tests the second part: it runs user journeys against four small services and checks
+three in the morning. This project tests the second part: it runs user journeys against five small services and checks
 that the **traces, metrics and logs** they send are complete, correctly linked and free of personal data. If not, the
 pipeline fails.
 
@@ -95,7 +95,8 @@ run makes it hard on purpose:
 1. The queue is stopped, and one order is paid (HTTP 201). Every attempt to send the message fails.
 2. `ShippingBacklog` fires here too, because the saved message counts as waiting.
 3. The checkout is **restarted** before the queue comes back. The message is still there and is sent, in the same trace.
-4. The message is sent **a second time**, as after a crash between sending and noting it. Shipping recognises the order.
+4. The message is sent **a second time**, as after a crash between sending and noting it. The carrier recognises the
+   order.
 
 The result: one order, one shipment.
 
@@ -112,6 +113,18 @@ it: the checkout gets a SIGKILL while payments is still working.
 
 The result: one payment, one shipment, one email, one trace. The killed process could not send its own spans, so the trace has a gap.
 The trace id was saved with the order, so everything before and after the gap still belongs together.
+
+### Shipping dies after the parcel
+
+Shipping hands each order to the **carrier**, a stand-in for a parcel service, and confirms the queue message only after
+its answer. Confirming first would lose the order when the carrier is down. Confirming after leaves one window: the
+parcel exists, and shipping dies before it knows. The message then comes again.
+
+So the parcel is created where it can be recognised: the carrier keeps one parcel per order id and answers a repeat
+with 200 instead of 201. It also counts `shop.shipments`, because only it knows whether a parcel is new. The second run
+of `scripts/run_crash.py` creates the window: the carrier answers ten seconds after it created the parcel, and shipping
+gets a SIGKILL in between. The restarted shipping hands the order over again. The result: one parcel, counted once,
+and the log "order was already shipped" in the trace of the order.
 
 ### The payment ends after the checkout has given up
 
@@ -177,7 +190,7 @@ one met an outage.
 
 ```text
  journeys ──► checkout ──► payments          contracts/checkout.toml
- (own trace id)  │  ├─ queue ─► shipping             │
+ (own trace id)  │  ├─ queue ─► shipping ─► carrier  │
                  │  └─ mailer                        │
                  └── OTLP ───────┘                   ▼
                        ▼                        telemetrycheck ──► pass, or blocked with reasons
@@ -230,7 +243,7 @@ telemetrycheck reports/healthy               # exit code 0
 telemetrycheck reports/leaked-data           # exit code 1, with the reasons
 python scripts/run_alerts.py                 # which alerts fire and what the dashboard shows
 python scripts/run_delivery.py               # which messages reach the pager and the tickets
-python scripts/run_crash.py                  # what becomes of an order when the checkout is killed
+python scripts/run_crash.py                  # what becomes of an order when the checkout or shipping is killed
 pytest tests/stack                           # every variant, backends, alerts, delivery, dashboard, crash
 ```
 
@@ -245,14 +258,14 @@ The report names the place and the kind of data, never the value: the CI log wou
 
 | Part | Role |
 |---|---|
-| `services/shop` | The four services: checkout, payments, shipping, mailer. `signals.py` holds every custom signal, so the business code has no telemetry details |
+| `services/shop` | The five services: checkout, payments, shipping, carrier, mailer. `signals.py` holds every custom signal, so the business code has no telemetry details |
 | `services/shop/defects.py` | The broken variants: subclasses that override one method each (Strategy pattern) |
 | `contracts/checkout.toml` | Journeys and expected signals; a new journey needs no code |
 | `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
 | `scripts/run_stack.py` | One isolated Compose project per variant, always removed afterwards |
 | `alerts/checkout.yaml`, `scripts/run_alerts.py` | The alert rules, and the run that checks which of them fire |
 | `alertmanager/alertmanager.yaml`, `scripts/run_delivery.py` | Who hears about which alert, and the run that checks it |
-| `scripts/run_crash.py` | Kills the checkout during a payment |
+| `scripts/run_crash.py` | Kills the checkout during a payment, and shipping after the parcel |
 | `dashboards/checkout.json`, `scripts/read_dashboard.py` | The dashboard, and the reader that asks Grafana for each panel |
 | `tests/unit` | Each rule against a recorded run with exactly one thing changed; the services with in-memory exporters |
 | `tests/stack` | The captured runs: exact reasons per variant, what the three backends answered, the alerts per phase, the messages per receiver, and the dashboard panels |
@@ -276,11 +289,11 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
 - If payments never confirms a cancellation, the customer never gets the failure email; `RefundOverdue` says so.
 - A refund is only a number in the stand-in for payments. A real one takes days and can fail itself.
 - A cancelled order stays failed, also when the payment would have worked. The customer has to order again.
-- Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
+- The carrier is a stand-in: "shipped" means a parcel row. Lost parcels and returns are not part of it.
 - If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue
   is back, only the orders in its outbox count as waiting.
-- The databases of the checkout, payments and the mailer are files inside the containers: they survive a restart, but not a new
-  container.
+- The databases of the checkout, payments, the mailer and the carrier are files inside the containers: they survive a
+  restart, but not a new container.
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".
 - A failure in the first second after a start, before the zeros were exported, can still be missed by an alert

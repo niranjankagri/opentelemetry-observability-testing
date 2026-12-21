@@ -149,11 +149,11 @@ def run_frozen(variant: str, contract: Contract) -> str:
 
 def send_again(stack: Stack) -> None:
     """The message of the shipped order once more, as after a crash of the checkout between sending and noting it."""
-    valkey = ("exec", "-T", "queue", "valkey-cli", "--raw")
-    shipped = stack.compose(*valkey, "KEYS", "shipped:*").split()
+    shipped = get_json(stack.url("carrier", 8080) + "/parcels")["parcels"]
     if len(shipped) != 1:
         raise RuntimeError(f"Expected one shipped order, found {shipped}")
-    stack.compose(*valkey, "XADD", "paid-orders", "*", "order_id", shipped[0].removeprefix("shipped:"))
+    valkey = ("exec", "-T", "queue", "valkey-cli", "--raw")
+    stack.compose(*valkey, "XADD", "paid-orders", "*", "order_id", shipped[0])
 
 
 def describe(variant: str, started: float, received: list[dict[str, Any]]) -> str:
