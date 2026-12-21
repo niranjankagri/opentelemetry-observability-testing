@@ -82,9 +82,10 @@ class Stack:
 
     def stop_services(self) -> None:
         """In the direction of the data. Each one finishes its work first, and the next one is still there for it: the
-        checkout cancels payments and sends its messages, payments ends what is running, shipping empties the queue.
+        checkout cancels payments and sends its messages and emails, payments ends what is running, shipping empties
+        the queue.
         """
-        for service in ("checkout", "payments", "shipping"):
+        for service in ("checkout", "payments", "mailer", "shipping"):
             self.compose("stop", "--timeout", "20", service)
 
     def url(self, service: str, port: int) -> str:
@@ -136,7 +137,7 @@ def get_json(url: str) -> dict[str, Any]:
 def query_backends(stack: Stack, contract: Contract, runs: list[JourneyRun]) -> dict[str, Any]:
     """Asks each backend for the journeys until everything has arrived, for at most a minute."""
     jaeger, prometheus, loki = (stack.url(*p) for p in (("jaeger", 16686), ("prometheus", 9090), ("loki", 3100)))
-    logql = '{service_name=~"checkout|payments|shipping"} | trace_id="%s"'
+    logql = '{service_name=~"checkout|payments|mailer|shipping"} | trace_id="%s"'
     deadline = time.monotonic() + 60
     while True:
         evidence = {

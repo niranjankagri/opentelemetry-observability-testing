@@ -23,6 +23,7 @@ def test_tc730_a_crash_during_the_payment_loses_no_order() -> None:
     logs = [(record.service, record.body) for record in read_snapshot(REPORT / "telemetry.jsonl").logs]
     assert sorted(logs) == [
         ("checkout", "order recovered"),
+        ("mailer", "email sent"),
         ("payments", "payment finished"),
         ("shipping", "order shipped"),
     ]
@@ -38,3 +39,18 @@ def test_tc731_the_trace_connects_the_order_before_and_after_the_crash() -> None
     # The first answer was "processing", so there was more than one attempt
     assert names.count(("checkout", "checkout.recover")) > 1
     assert ("checkout", "POST /orders") not in names
+
+
+def test_tc734_the_customer_of_a_crashed_order_gets_one_email_and_the_address_is_forgotten() -> None:
+    """The HTTP answer was lost with the process. The email is the only answer the customer gets, and the address it
+    needed never touched the checkout's database: the mailer had it from the start of the order, and deletes it now.
+    """
+    result = json.loads((REPORT / "crash.json").read_text(encoding="utf-8"))
+    assert list(result["emails"].values()) == ["confirmed"]
+    assert result["addresses_left"] == 0
+    spans = [span for span in read_snapshot(REPORT / "telemetry.jsonl").spans if span.trace_id == result["trace_id"]]
+    by_id = {span.span_id: span for span in spans}
+    (sent,) = [span for span in spans if span.name == "mailer.send"]
+    notify = by_id[by_id[by_id[sent.parent_id].parent_id].parent_id]
+    # Asked for by the restarted checkout, in the trace of the order
+    assert (notify.name, by_id[notify.parent_id].name) == ("checkout.notify", "checkout.recover")

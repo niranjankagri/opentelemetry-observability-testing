@@ -34,6 +34,21 @@ refunds, never both and never none.
 **A clear "no" is not cancelled.** 503 and a declined card say that nothing was charged. A timeout, a lost connection and
 any other server error say nothing, so only these lead to a cancellation.
 
+**The address lives with the mailer, not in the checkout.** The checkout needs the email address only for the one email
+at the end of an order, possibly after a crash. Storing it would put personal data into a database that holds every
+order. So the checkout hands it to the mailer before anything is saved or charged, and keeps only the order id. The
+alternative, storing the address and deleting it after sending, was rejected: a crash before the delete leaves it there,
+and the database file keeps deleted rows readable unless `secure_delete` is on.
+
+**One email per order, decided by the mailer.** The checkout's notifier works like the relay: an email is crossed off
+only after the mailer took it, so a crash in between asks twice. The mailer recognises the order and sends nothing the
+second time. For an unclear payment the email is saved only when the cancellation is confirmed, in the same
+transaction, because it promises that nothing is charged.
+
+**Client spans are named by URL template.** With a second service, two spans named `POST` under one request could not be
+told apart, and the gate reported them as duplicates. A `request_hook` names them `{method} {url.template}` and sets
+`url.template`, as the HTTP conventions recommend. The order id in a path becomes `{order_id}`, so the names stay few.
+
 **At least once, plus recognising repeats.** A message is deleted from the outbox after it was sent, never before. A crash
 in between sends it twice. Losing an order is worse than a repeated message, and shipping can recognise a repeat.
 
@@ -164,5 +179,10 @@ cannot switch a rule off.
   in seconds. The p95 panel showed 4.75 s for every mix of orders. It is now a broken variant, `coarse-buckets`.
 - `OTEL_PROPAGATORS=none` is a valid setting, but with opentelemetry-instrumentation-flask 0.67b2 every traced request
   then failed with HTTP 500. The `lost-context` variant therefore uses `baggage` alone, a likelier mistake anyway.
+- The mailer deleted the address once the email was out, but a unit test still found it in the database file: SQLite's
+  `DELETE` only marks the space as free. `PRAGMA secure_delete = ON` overwrites it.
+- The first name of the email attribute was `shop.email.kind`. The gate refused it: `*email*` is a forbidden key,
+  meant for the address. The value was harmless ("confirmed", "failed"), but an exception would have weakened the rule
+  for every future attribute, so the attribute became `shop.notification.kind`.
 - The HTTP conventions treat a 402 differently on each side: the client span is an error, the server span is not. The
   contract states both, so nobody has to remember it.

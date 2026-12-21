@@ -5,7 +5,7 @@ the same ids.
 
 **Preparation:** `python scripts/run_stack.py --all` for TC-701 to TC-709, TC-719 and TC-720; each variant then has a folder in `reports/`.
 `python scripts/run_alerts.py` for TC-710 to TC-718; it prints the firing alerts per phase and the value of each panel.
-`python scripts/run_delivery.py` for TC-721 to TC-729, TC-732 and TC-733, `python scripts/run_crash.py` for TC-730 and TC-731; it prints every message in the order of arrival.
+`python scripts/run_delivery.py` for TC-721 to TC-729, TC-732, TC-733, TC-735 and TC-736, `python scripts/run_crash.py` for TC-730, TC-731 and TC-734; it prints every message in the order of arrival.
 
 | ID | Title | Priority |
 |---|---|---|
@@ -42,6 +42,9 @@ the same ids.
 | TC-731 | The trace connects the order before and after the crash | Medium |
 | TC-732 | A refund that has to wait is noticed | High |
 | TC-733 | Many cancellations refund the payment once | High |
+| TC-734 | The customer of a crashed order gets one email, and the address is forgotten | High |
+| TC-735 | The failure email waits until nothing is charged | High |
+| TC-736 | An email that has to wait is noticed and sent once | High |
 
 ### TC-701 Healthy services meet the contract
 
@@ -245,7 +248,7 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Read `reports/crash/crash.json` | `open` during the payment, `paid` afterwards |
-| 2 | Read the logs in `reports/crash/telemetry.jsonl` | "payment finished", "order recovered" and "order shipped", each once |
+| 2 | Read the logs in `reports/crash/telemetry.jsonl` | "payment finished", "order recovered", "order shipped" and "email sent", each once |
 
 ### TC-731 The trace connects the order before and after the crash
 
@@ -267,3 +270,27 @@ For `backlog` (shipping stopped) and `queue-down` (queue stopped):
 |---|---|---|
 | 1 | Count the spans `checkout.cancel` in `reports/delivery/payments-frozen/telemetry.jsonl` | Several with an error, one without |
 | 2 | Read the logs of `payments` | "payment finished" and "payment refunded", each once |
+| 3 | Read the logs of `mailer` | "email sent" once |
+
+### TC-734 The customer of a crashed order gets one email, and the address is forgotten
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `emails` and `addresses_left` in `reports/crash/crash.json` | One email of the kind `confirmed`; 0 addresses left in the mailer |
+| 2 | Follow the parents of `mailer.send` in `reports/crash/telemetry.jsonl` | `POST /emails` of the mailer, `POST /emails` of the checkout, `checkout.notify`, then `checkout.recover`: the restarted checkout asked for it, in the trace of the order |
+
+### TC-735 The failure email waits until nothing is charged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `emails_during` in `reports/delivery/payments-frozen/delivery.json` | `{}`: while the refund was overdue, no email was sent |
+| 2 | Read `emails` | One email of the kind `failed` |
+
+### TC-736 An email that has to wait is noticed and sent once
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `order` in `reports/delivery/mailer-frozen/delivery.json` | HTTP 201: the customer did not notice the frozen mailer |
+| 2 | Read the messages to `tickets` | `EmailsWaiting` with the status `firing`, later with `resolved` |
+| 3 | Count the spans `checkout.notify` in `reports/delivery/mailer-frozen/telemetry.jsonl` | Several with an error, one without |
+| 4 | Read `emails`, the log "email sent" and the metric `shop.emails` | One `confirmed` email, one log, a total of 1 |

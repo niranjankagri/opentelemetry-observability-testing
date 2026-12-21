@@ -3,7 +3,7 @@
 [![CI](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml/badge.svg)](https://github.com/niranjankagri/opentelemetry-observability-testing/actions/workflows/ci.yml)
 
 Functional tests tell you that a feature works. They do not tell you whether you could find out why it failed at
-three in the morning. This project tests the second part: it runs user journeys against three small services and checks
+three in the morning. This project tests the second part: it runs user journeys against four small services and checks
 that the **traces, metrics and logs** they send are complete, correctly linked and free of personal data. If not, the
 pipeline fails.
 
@@ -106,8 +106,10 @@ it: the checkout gets a SIGKILL while payments is still working.
 1. The order is saved as `open` **before** the payment, without card or email. The customer loses the connection.
 2. The restarted checkout finds the open order and **asks** payments for the result. It never charges a second time.
 3. The first answers are "processing", so it asks again. Then the order is paid, and shipping gets its message.
+4. The customer, who never got the HTTP answer, gets **one email** "your order is confirmed". The address went to the
+   mailer at the start of the order; the checkout never stored it, and the mailer deletes it once the email is out.
 
-The result: one payment, one shipment, one trace. The killed process could not send its own spans, so the trace has a gap.
+The result: one payment, one shipment, one email, one trace. The killed process could not send its own spans, so the trace has a gap.
 The trace id was saved with the order, so everything before and after the gap still belongs together.
 
 ### The payment ends after the checkout has given up
@@ -125,7 +127,25 @@ background job sends it until payments confirms it. It is safe to repeat, whenev
 The `payments-frozen` run of `scripts/run_delivery.py` freezes the payments container in the middle of a payment. The
 customer gets the timeout, every cancellation goes unanswered, and after 30 seconds `RefundOverdue` becomes a ticket.
 Then payments goes on: it charges the card and finds several cancellations waiting. The result: **one** refund, and the
-tickets hear that the alert is over.
+tickets hear that the alert is over. Only then does the customer get the email "the order failed, you pay nothing": the
+run checks that the mailer had sent nothing while the refund was overdue.
+
+### The customer hears how it ended
+
+Every order that got a result ends with exactly one email: `confirmed` when it is paid, `failed` when it is not and
+costs nothing. Nothing in the checkout's database can identify the customer:
+
+- At the start of the order the checkout hands the address to the **mailer**, a stand-in for an email provider, and
+  keeps only the order id. If the mailer is down, the order goes on; the customer only misses the email (a warning log).
+- The email waits in the checkout's database in the same transaction as the result, like the message for shipping. For a
+  payment without a clear answer it is saved only when payments confirms the cancellation.
+- A background job asks the mailer until it answers. The mailer sends the email of an order **once**, so a repeated
+  request after a crash or a timeout changes nothing, and then deletes the address, with SQLite's `secure_delete`: a
+  plain `DELETE` left the address readable in the file, which a unit test found.
+
+The `mailer-frozen` run freezes the mailer after it got the address. The customer gets the usual answer, the email
+waits, and after 30 seconds `EmailsWaiting` becomes a ticket. When the mailer goes on, the requests that piled up send
+one email.
 
 ## Does the dashboard tell the truth?
 
@@ -156,7 +176,8 @@ one met an outage.
 
 ```text
  journeys ──► checkout ──► payments          contracts/checkout.toml
- (own trace id)  │  └─ queue ─► shipping             │
+ (own trace id)  │  ├─ queue ─► shipping             │
+                 │  └─ mailer                        │
                  └── OTLP ───────┘                   ▼
                        ▼                        telemetrycheck ──► pass, or blocked with reasons
                  OpenTelemetry ── telemetry.jsonl ──►┘
@@ -187,6 +208,10 @@ parent = "checkout: POST /orders"
 status = "ERROR"
 attributes = { "error.type" = "timeout" }
 ```
+
+Outgoing calls are named `{method} {url.template}`, as the HTTP conventions recommend: `POST /payments`,
+`DELETE /payments/{order_id}`, `POST /emails`. The library names them after the method alone, and once the checkout
+called a second service, two spans named `POST` could not be told apart.
 
 A journey with `strict = true` also refuses spans that the contract does not name. Here that is the paid order, the
 journey with the most traffic: every extra span is stored and paid for with each order. The other journeys stay open,
@@ -219,7 +244,7 @@ The report names the place and the kind of data, never the value: the CI log wou
 
 | Part | Role |
 |---|---|
-| `services/shop` | The two services. `signals.py` holds every custom signal, so the business code has no telemetry details |
+| `services/shop` | The four services: checkout, payments, shipping, mailer. `signals.py` holds every custom signal, so the business code has no telemetry details |
 | `services/shop/defects.py` | The broken variants: subclasses that override one method each (Strategy pattern) |
 | `contracts/checkout.toml` | Journeys and expected signals; a new journey needs no code |
 | `src/telemetrycheck` | The gate, standard library only: OTLP reader, contract, one function per check, report |
@@ -244,13 +269,16 @@ More detail: [framework design](docs/framework-design.md), [manual test cases](d
   in the pipeline, not there.
 - The backends are only checked for the healthy run and only for "is it there".
 - The receivers are stand-ins: that the real pager service calls the right person is not tested.
-- A customer whose checkout crashed gets no answer, even if the order is shipped later. A real shop would send an email.
+- The mailer is a stand-in: "sent" means saved as sent. Bounces and spam filters are not part of it.
+- If the mailer is down when the order starts, the address never arrives and that customer gets no email. Refusing the
+  order instead would cost more.
+- If payments never confirms a cancellation, the customer never gets the failure email; `RefundOverdue` says so.
 - A refund is only a number in the stand-in for payments. A real one takes days and can fail itself.
 - A cancelled order stays failed, also when the payment would have worked. The customer has to order again.
 - Shipping recognises repeated messages for seven days. A crash between "shipped" and "noted" can still ship twice.
 - If the checkout restarts while the queue is down, it does not know how many messages are in the queue. Until the queue
   is back, only the orders in its outbox count as waiting.
-- The databases of the checkout and of payments are files inside the containers: they survive a restart, but not a new
+- The databases of the checkout, payments and the mailer are files inside the containers: they survive a restart, but not a new
   container.
 - The dashboard test checks the numbers, not the drawing: colours and layout were only looked at. A percentile from a
   histogram is an estimate: the timeouts took about 1 s, and the panel can only say "between 1 and 2.5 s".

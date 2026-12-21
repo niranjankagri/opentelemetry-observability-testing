@@ -34,6 +34,15 @@ groups:
         annotations:
           summary: "Failed orders may still be charged, because payments does not confirm the cancellation"
 
+      # The order is finished, but the customer has not heard about it. Mostly the mailer is down; after a crash this is
+      # the only answer the customer gets
+      - alert: EmailsWaiting
+        expr: max by (job) (last_over_time(shop_emails_waiting{job="checkout"}[30s])) > 0
+        for: 30s
+        labels: {severity: ticket}
+        annotations:
+          summary: "Customers are waiting for the email about their order; check the mailer service"
+
       # Guards the payment rules above: they stay silent when the service stops counting. Every answered request must be a
       # counted order. Totals are compared per instance, because both counters restart together.
       # "or 0 *" covers the case that the order counter is gone completely.
