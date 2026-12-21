@@ -45,6 +45,12 @@ only after the mailer took it, so a crash in between asks twice. The mailer reco
 second time. For an unclear payment the email is saved only when the cancellation is confirmed, in the same
 transaction, because it promises that nothing is charged.
 
+**One parcel per order, decided by the carrier.** Shipping used to remember shipped orders in the queue for seven days,
+written together with the confirmation of the message. Shipping came first, so a crash between the two shipped twice;
+the other order would lose the order instead. Now shipping hands the order to the carrier and confirms the message only
+after its answer, and the carrier keeps one parcel per order id. The window is still there, but a repeat in it creates
+nothing. The carrier also counts `shop.shipments`: only it knows whether a parcel is new.
+
 **Client spans are named by URL template.** With a second service, two spans named `POST` under one request could not be
 told apart, and the gate reported them as duplicates. A `request_hook` names them `{method} {url.template}` and sets
 `url.template`, as the HTTP conventions recommend. The order id in a path becomes `{order_id}`, so the names stay few.
@@ -184,5 +190,8 @@ cannot switch a rule off.
 - The first name of the email attribute was `shop.email.kind`. The gate refused it: `*email*` is a forbidden key,
   meant for the address. The value was harmless ("confirmed", "failed"), but an exception would have weakened the rule
   for every future attribute, so the attribute became `shop.notification.kind`.
+- Shipping died when the queue was down at its start, and nothing started it again. It was hidden by timing: shipping
+  always started before the `queue-down` run stopped the queue. Waiting for the healthy carrier made it start a moment
+  later, and the backlog alert never ended. Shipping now waits for the queue at the start, as it does while working.
 - The HTTP conventions treat a 402 differently on each side: the client span is an error, the server span is not. The
   contract states both, so nobody has to remember it.

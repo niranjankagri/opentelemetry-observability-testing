@@ -26,7 +26,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 import run_alerts
 import run_stack
-from shop import checkout, defects, mailer, payments, recovery, shipping
+from shop import carrier, checkout, defects, mailer, payments, recovery, shipping
+from shop.carrier_client import CarrierClient
 from shop.mailer_client import MailerClient
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
@@ -80,7 +81,6 @@ class ListQueue(OrderQueue):
     """The queue without a server."""
 
     messages: list[dict[str, str]] = field(default_factory=list)
-    shipped: set[str] = field(default_factory=set)
     broken: bool = False
 
     def put(self, message: dict[str, str]) -> None:
@@ -91,15 +91,27 @@ class ListQueue(OrderQueue):
     def take(self) -> tuple[str, dict[str, str]] | None:
         return ("1-0", self.messages[0]) if self.messages else None
 
-    def already_shipped(self, order_id: str) -> bool:
-        return order_id in self.shipped
-
-    def done(self, message_id: str, order_id: str) -> None:
+    def done(self, message_id: str) -> None:
         self.messages.pop(0)
-        self.shipped.add(order_id)
 
     def waiting(self) -> int:
         return len(self.messages)
+
+
+class FakeCarrier(CarrierClient):
+    """The carrier without a server: one parcel per order. `broken` makes every request fail as if it were down."""
+
+    def __init__(self) -> None:
+        self.parcels: list[str] = []
+        self.broken = False
+
+    def ship(self, order_id: str) -> bool:
+        if self.broken:
+            raise requests.ConnectionError
+        if order_id in self.parcels:
+            return False
+        self.parcels.append(order_id)
+        return True
 
 
 class FakeMailer(MailerClient):
@@ -248,11 +260,11 @@ def test_invalid_orders_are_rejected_without_a_payment(app: Flask, recorder: Rec
     assert [span.name for span in recorder.spans.get_finished_spans()] == ["POST /orders"]
 
 
-def ship_everything(queue: ListQueue) -> Recorder:
+def ship_everything(queue: ListQueue, parcels: FakeCarrier | None = None) -> Recorder:
     """Told to stop before it has started: shipping works through the queue all the same."""
     receiver, stopping = Recorder.create("shipping"), Event()
     stopping.set()
-    shipping.work(queue, ShippingSignals(receiver.telemetry), stopping)
+    shipping.work(queue, parcels or FakeCarrier(), ShippingSignals(receiver.telemetry), stopping)
     return receiver
 
 
@@ -279,12 +291,59 @@ def test_shipping_continues_the_trace_of_the_order(
 
 def test_a_repeated_message_ships_the_order_once(queue: ListQueue) -> None:
     queue.messages = [{"order_id": "o1"}, {"order_id": "o1"}]
-    receiver = ship_everything(queue)
-    assert receiver.values("shop.shipments") == [1]
+    parcels = FakeCarrier()
+    receiver = ship_everything(queue, parcels)
+    assert parcels.parcels == ["o1"]
     assert [log.log_record.body for log in receiver.logs.get_finished_logs()] == [
         "order shipped",
         "order was already shipped",
     ]
+
+
+def test_a_crash_after_the_parcel_ships_the_order_once(queue: ListQueue) -> None:
+    """Shipping died after the carrier created the parcel and before the message was confirmed. The message comes
+    again after the restart, with no memory of the first attempt in shipping: the carrier recognises the order."""
+    queue.messages = [{"order_id": "o1"}]
+    parcels = FakeCarrier()
+    parcels.parcels = ["o1"]
+    receiver = ship_everything(queue, parcels)
+    assert parcels.parcels == ["o1"]
+    assert queue.messages == []
+    assert [log.log_record.body for log in receiver.logs.get_finished_logs()] == ["order was already shipped"]
+
+
+def test_a_message_is_confirmed_only_after_the_carrier_answered(queue: ListQueue) -> None:
+    """Confirming before the answer would lose the order when the carrier is down."""
+    queue.messages = [{"order_id": "o1"}]
+    parcels = FakeCarrier()
+    parcels.broken = True
+    receiver = ship_everything(queue, parcels)
+    assert queue.messages == [{"order_id": "o1"}]
+    ((log, severity),) = [(r.log_record.body, r.log_record.severity_text) for r in receiver.logs.get_finished_logs()]
+    assert (log, severity) == ("carrier not reached, the order stays in the queue", "WARN")
+    (span,) = receiver.spans.get_finished_spans()
+    assert span.status.status_code.name == "ERROR"
+
+    parcels.broken = False
+    ship_everything(queue, parcels)
+    assert (parcels.parcels, queue.messages) == (["o1"], [])
+
+
+def test_the_carrier_creates_one_parcel_per_order(tmp_path: Path) -> None:
+    recorder = Recorder.create("carrier")
+    client = carrier.create_app(recorder.telemetry, carrier.CarrierStore(tmp_path / "carrier.db")).test_client()
+    answers = [client.post("/parcels", json={"order_id": "o1"}).status_code for _ in range(3)]
+    assert answers == [201, 200, 200]
+    assert client.post("/parcels", json={"order_id": "o2"}).status_code == 201
+    assert client.get("/parcels").get_json() == {"parcels": ["o1", "o2"]}
+    # Counted where the parcel is created, so a repeat after a crash of shipping counts nothing
+    assert recorder.values("shop.shipments") == [2]
+
+
+@pytest.mark.parametrize("body", [None, {}, {"order_id": 1}])
+def test_the_carrier_refuses_a_request_without_an_order(tmp_path: Path, body: object) -> None:
+    client = carrier.create_app(Recorder.create("carrier").telemetry, carrier.CarrierStore(tmp_path / "c.db"))
+    assert client.test_client().post("/parcels", json=body).status_code == 400
 
 
 @pytest.mark.parametrize(("payment", "waiting"), [(200, 1), (402, 0), (503, 0)])
@@ -453,7 +512,14 @@ def test_shipping_stops_when_the_queue_is_down() -> None:
     stopping = Event()
     stopping.set()
     queue = OrderQueue.connect("redis://127.0.0.1:9")
-    shipping.work(queue, ShippingSignals(Recorder.create("shipping").telemetry), stopping)
+    shipping.work(queue, FakeCarrier(), ShippingSignals(Recorder.create("shipping").telemetry), stopping)
+
+
+def test_shipping_waits_for_a_queue_that_is_down_at_the_start() -> None:
+    """It used to die at once, and nothing started it again."""
+    stopping = Event()
+    stopping.set()
+    assert not shipping.open_queue(OrderQueue.connect("redis://127.0.0.1:9"), stopping)
 
 
 def test_waiting_orders_still_count_when_the_queue_goes_down(monkeypatch: pytest.MonkeyPatch) -> None:

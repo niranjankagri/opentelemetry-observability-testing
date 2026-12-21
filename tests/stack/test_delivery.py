@@ -92,7 +92,7 @@ def test_tc728_an_order_keeps_its_trace_while_it_waits(incident: str) -> None:
     assert run["waited_seconds"] > 30
     trace = [span for span in snapshot(incident).spans if span.trace_id == run["order"]["trace_id"]]
     (sent,) = [span for span in trace if span.name == "send paid-orders" and span.status != "ERROR"]
-    processed = [span for span in trace if span.service == "shipping"]
+    processed = [span for span in trace if span.name == "process paid-orders"]
     assert [(span.name, span.parent_id) for span in processed] == [("process paid-orders", sent.span_id)]
 
 

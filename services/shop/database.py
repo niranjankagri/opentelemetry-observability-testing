@@ -1,4 +1,4 @@
-"""The part that the two databases have in common."""
+"""The part that the databases of the services have in common."""
 
 from __future__ import annotations
 

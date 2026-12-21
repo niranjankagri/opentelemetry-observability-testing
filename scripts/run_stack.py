@@ -83,9 +83,9 @@ class Stack:
     def stop_services(self) -> None:
         """In the direction of the data. Each one finishes its work first, and the next one is still there for it: the
         checkout cancels payments and sends its messages and emails, payments ends what is running, shipping empties
-        the queue.
+        the queue into the carrier.
         """
-        for service in ("checkout", "payments", "mailer", "shipping"):
+        for service in ("checkout", "payments", "mailer", "shipping", "carrier"):
             self.compose("stop", "--timeout", "20", service)
 
     def url(self, service: str, port: int) -> str:

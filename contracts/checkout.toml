@@ -50,7 +50,7 @@ unit = "{order}"
 attributes = []
 
 [[metric]]
-service = "shipping"
+service = "carrier"
 name = "shop.shipments"
 unit = "{shipment}"
 attributes = []
@@ -74,7 +74,7 @@ unit = "{email}"
 attributes = ["shop.notification.kind"]
 
 
-# Everything works: one trace through all four services and the queue, nothing marked as an error.
+# Everything works: one trace through all five services and the queue, nothing marked as an error.
 [[journey]]
 name = "paid order"
 strict = true
@@ -150,7 +150,8 @@ span = "payments: payments.authorize"
 attributes = { "shop.payment.outcome" = "authorized" }
 
 
-# After the payment, through the queue. Shipping works on its own time, but in the same trace.
+# After the payment, through the queue. Shipping works on its own time, but in the same trace, and hands the order
+# to the carrier, which creates the parcel.
 [[journey.span]]
 service = "checkout"
 name = "send paid-orders"
@@ -167,8 +168,24 @@ parent = "checkout: send paid-orders"
 status = "UNSET"
 attributes = { "messaging.destination.name" = "paid-orders" }
 
-[[journey.metric]]
+[[journey.span]]
 service = "shipping"
+name = "POST /parcels"
+kind = "CLIENT"
+parent = "shipping: process paid-orders"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201, "url.template" = "/parcels" }
+
+[[journey.span]]
+service = "carrier"
+name = "POST /parcels"
+kind = "SERVER"
+parent = "shipping: POST /parcels"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.metric]]
+service = "carrier"
 name = "shop.shipments"
 attributes = {}
 

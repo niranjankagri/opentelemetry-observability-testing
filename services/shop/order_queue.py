@@ -8,8 +8,6 @@ import redis
 
 STREAM = "paid-orders"
 GROUP = "shipping"
-# How long shipping recognises a message that comes twice
-REMEMBER_SECONDS = 7 * 24 * 3600
 
 Message = dict[str, str]
 
@@ -51,13 +49,9 @@ class OrderQueue:
             return self.take()
         return None
 
-    def already_shipped(self, order_id: str) -> bool:
-        return bool(self.client.exists(f"shipped:{order_id}"))
-
-    def done(self, message_id: str, order_id: str) -> None:
-        """Confirms the message and remembers the order, all in one step."""
+    def done(self, message_id: str) -> None:
+        """Confirms and removes the message, in one step. A repeat is recognised by the carrier, not here."""
         with self.client.pipeline() as together:
-            together.set(f"shipped:{order_id}", 1, ex=REMEMBER_SECONDS)
             together.xack(STREAM, GROUP, message_id)
             together.xdel(STREAM, message_id)
             together.execute()

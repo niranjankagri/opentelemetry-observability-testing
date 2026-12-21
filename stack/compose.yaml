@@ -51,13 +51,27 @@ services:
     ports: ["127.0.0.1::8080"]
 
   # No port and no health check: from outside nobody can see whether it works
+  carrier:
+    <<: *service
+    command: ["gunicorn", "shop.carrier:create_app()"]
+    environment:
+      <<: *telemetry
+      CARRIER_STORE_PATH: /tmp/carrier.db
+      SLOW_PARCEL_SECONDS: ${SLOW_PARCEL_SECONDS:-0}
+    ports: ["127.0.0.1::8080"]
+
   shipping:
     image: telemetry-shop:local
     command: ["python", "-m", "shop.shipping"]
-    depends_on: *queue
+    depends_on:
+      collector: {condition: service_started}
+      queue: {condition: service_healthy}
+      carrier: {condition: service_healthy}
     environment:
       <<: *telemetry
       ORDER_QUEUE_URL: redis://queue:6379
+      CARRIER_URL: http://carrier:8080
+      CARRIER_TIMEOUT_SECONDS: ${CARRIER_TIMEOUT_SECONDS:-5}
 
   queue:
     image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee

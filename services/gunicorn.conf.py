@@ -1,4 +1,4 @@
-"""Gunicorn settings for the two HTTP services."""
+"""Gunicorn settings for the HTTP services."""
 
 bind = "0.0.0.0:8080"
 # One worker, so each service reports one metric stream; threads let a slow payment wait without blocking others
