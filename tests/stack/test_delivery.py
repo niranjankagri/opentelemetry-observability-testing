@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from run_delivery import DOWN, FROZEN, INCIDENTS, QUEUE_DOWN, VARIANTS, WRONG_ROUTE
+from run_delivery import DOWN, FROZEN, INCIDENTS, MAILER_FROZEN, QUEUE_DOWN, VARIANTS, WRONG_ROUTE
 from run_stack import HEALTHY, ROOT
 from telemetrycheck.model import Snapshot
 from telemetrycheck.otlp import read_snapshot
@@ -122,9 +122,32 @@ def test_tc733_many_cancellations_refund_the_payment_once() -> None:
     assert sorted((record.service, record.body) for record in captured.logs) == [
         ("checkout", "order finished"),
         ("checkout", "payment cancelled"),
+        ("mailer", "email sent"),
         ("payments", "payment finished"),
         ("payments", "payment refunded"),
     ]
+
+
+def test_tc735_the_failure_email_waits_until_nothing_is_charged() -> None:
+    """It says "you pay nothing". While the refund was overdue, the mailer had sent nothing; afterwards one email."""
+    run = result(FROZEN)
+    assert run["emails_during"] == {}
+    assert list(run["emails"].values()) == ["failed"]
+
+
+def test_tc736_an_email_that_has_to_wait_is_noticed_and_sent_once() -> None:
+    """The mailer froze after it got the address. The order was paid and answered as usual, the email waited, the
+    tickets heard about it and about its end, and the requests that piled up sent one email.
+    """
+    run = result(MAILER_FROZEN)
+    assert run["order"]["status"] == 201
+    assert [state for name, state in tickets(MAILER_FROZEN) if name == "EmailsWaiting"] == ["firing", "resolved"]
+    assert list(run["emails"].values()) == ["confirmed"]
+    captured = snapshot(MAILER_FROZEN)
+    attempts = [span.status for span in captured.spans if span.name == "checkout.notify"]
+    assert attempts.count("ERROR") > 1 and attempts.count("UNSET") == 1
+    assert [record.body for record in captured.logs if record.body == "email sent"] == ["email sent"]
+    assert sum(point.value for point in captured.metrics if point.name == "shop.emails") == 1
 
 
 def tickets(incident: str) -> list[tuple[str, str]]:

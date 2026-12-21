@@ -61,6 +61,18 @@ name = "shop.shipping.waiting"
 unit = "{order}"
 attributes = []
 
+[[metric]]
+service = "checkout"
+name = "shop.emails.waiting"
+unit = "{order}"
+attributes = []
+
+[[metric]]
+service = "mailer"
+name = "shop.emails"
+unit = "{email}"
+attributes = ["shop.notification.kind"]
+
 
 # Everything works: one trace through all three services and the queue, nothing marked as an error.
 [[journey]]
@@ -86,7 +98,7 @@ status = "UNSET"
 
 [[journey.span]]
 service = "checkout"
-name = "POST"
+name = "POST /payments"
 kind = "CLIENT"
 parent = "checkout: checkout.charge"
 status = "UNSET"
@@ -96,7 +108,7 @@ attributes = { "http.response.status_code" = 200 }
 service = "payments"
 name = "POST /payments"
 kind = "SERVER"
-parent = "checkout: POST"
+parent = "checkout: POST /payments"
 status = "UNSET"
 attributes = { "http.response.status_code" = 200 }
 
@@ -166,6 +178,67 @@ body = "order shipped"
 severity = "INFO"
 span = "shipping: process paid-orders"
 
+# The address goes to the mailer before anything is charged; the email follows in the background, in the same trace.
+[[journey.span]]
+service = "checkout"
+name = "POST /contacts"
+kind = "CLIENT"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201, "url.template" = "/contacts" }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /contacts"
+kind = "SERVER"
+parent = "checkout: POST /contacts"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.notify"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "confirmed" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST /emails"
+kind = "CLIENT"
+parent = "checkout: checkout.notify"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /emails"
+kind = "SERVER"
+parent = "checkout: POST /emails"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "mailer.send"
+kind = "INTERNAL"
+parent = "mailer: POST /emails"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "confirmed" }
+
+[[journey.metric]]
+service = "mailer"
+name = "shop.emails"
+attributes = { "shop.notification.kind" = "confirmed" }
+
+[[journey.log]]
+service = "mailer"
+body = "email sent"
+severity = "INFO"
+span = "mailer: mailer.send"
+attributes = { "shop.notification.kind" = "confirmed" }
+
 
 # A business outcome, not a failure: no server span is an error. The client span is, because the HTTP
 # conventions treat every 4xx as an error on the calling side.
@@ -191,7 +264,7 @@ status = "UNSET"
 
 [[journey.span]]
 service = "checkout"
-name = "POST"
+name = "POST /payments"
 kind = "CLIENT"
 parent = "checkout: checkout.charge"
 status = "ERROR"
@@ -201,7 +274,7 @@ attributes = { "http.response.status_code" = 402 }
 service = "payments"
 name = "POST /payments"
 kind = "SERVER"
-parent = "checkout: POST"
+parent = "checkout: POST /payments"
 status = "UNSET"
 attributes = { "http.response.status_code" = 402 }
 
@@ -242,6 +315,67 @@ severity = "INFO"
 span = "payments: payments.authorize"
 attributes = { "shop.payment.outcome" = "declined" }
 
+# The customer is told that the order failed.
+[[journey.span]]
+service = "checkout"
+name = "POST /contacts"
+kind = "CLIENT"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201, "url.template" = "/contacts" }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /contacts"
+kind = "SERVER"
+parent = "checkout: POST /contacts"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.notify"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST /emails"
+kind = "CLIENT"
+parent = "checkout: checkout.notify"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /emails"
+kind = "SERVER"
+parent = "checkout: POST /emails"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "mailer.send"
+kind = "INTERNAL"
+parent = "mailer: POST /emails"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.metric]]
+service = "mailer"
+name = "shop.emails"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.log]]
+service = "mailer"
+body = "email sent"
+severity = "INFO"
+span = "mailer: mailer.send"
+attributes = { "shop.notification.kind" = "failed" }
+
 
 # The checkout gives up after one second, but the payments service still authorizes the card. Only the trace shows
 # that both happened, so the contract asks for both.
@@ -268,7 +402,7 @@ attributes = { "error.type" = "timeout" }
 
 [[journey.span]]
 service = "checkout"
-name = "POST"
+name = "POST /payments"
 kind = "CLIENT"
 parent = "checkout: checkout.charge"
 status = "ERROR"
@@ -278,7 +412,7 @@ attributes = { "error.type" = "ReadTimeout" }
 service = "payments"
 name = "POST /payments"
 kind = "SERVER"
-parent = "checkout: POST"
+parent = "checkout: POST /payments"
 status = "UNSET"
 attributes = { "http.response.status_code" = 200 }
 
@@ -300,7 +434,7 @@ status = "UNSET"
 
 [[journey.span]]
 service = "checkout"
-name = "DELETE"
+name = "DELETE /payments/{order_id}"
 kind = "CLIENT"
 parent = "checkout: checkout.cancel"
 status = "UNSET"
@@ -309,7 +443,7 @@ status = "UNSET"
 service = "payments"
 name = "DELETE /payments/<order_id>"
 kind = "SERVER"
-parent = "checkout: DELETE"
+parent = "checkout: DELETE /payments/{order_id}"
 status = "UNSET"
 attributes = { "http.response.status_code" = 200 }
 
@@ -360,6 +494,66 @@ body = "payment refunded"
 severity = "INFO"
 span = "payments: payments.authorize"
 
+# Only after payments confirmed the cancellation: then "you pay nothing" is true.
+[[journey.span]]
+service = "checkout"
+name = "POST /contacts"
+kind = "CLIENT"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201, "url.template" = "/contacts" }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /contacts"
+kind = "SERVER"
+parent = "checkout: POST /contacts"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.notify"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST /emails"
+kind = "CLIENT"
+parent = "checkout: checkout.notify"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /emails"
+kind = "SERVER"
+parent = "checkout: POST /emails"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "mailer.send"
+kind = "INTERNAL"
+parent = "mailer: POST /emails"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.metric]]
+service = "mailer"
+name = "shop.emails"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.log]]
+service = "mailer"
+body = "email sent"
+severity = "INFO"
+span = "mailer: mailer.send"
+attributes = { "shop.notification.kind" = "failed" }
 
 
 # The payments service answers 503: the error must be visible on every step of the trace.
@@ -386,7 +580,7 @@ attributes = { "error.type" = "503" }
 
 [[journey.span]]
 service = "checkout"
-name = "POST"
+name = "POST /payments"
 kind = "CLIENT"
 parent = "checkout: checkout.charge"
 status = "ERROR"
@@ -396,7 +590,7 @@ attributes = { "http.response.status_code" = 503 }
 service = "payments"
 name = "POST /payments"
 kind = "SERVER"
-parent = "checkout: POST"
+parent = "checkout: POST /payments"
 status = "ERROR"
 attributes = { "http.response.status_code" = 503 }
 
@@ -437,13 +631,74 @@ severity = "ERROR"
 span = "payments: payments.authorize"
 attributes = { "shop.payment.outcome" = "unavailable" }
 
+# Nothing was charged, so the email can go at once.
+[[journey.span]]
+service = "checkout"
+name = "POST /contacts"
+kind = "CLIENT"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201, "url.template" = "/contacts" }
 
-# Rejected before any payment: the payments service must not appear in the trace at all.
+[[journey.span]]
+service = "mailer"
+name = "POST /contacts"
+kind = "SERVER"
+parent = "checkout: POST /contacts"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "checkout"
+name = "checkout.notify"
+kind = "INTERNAL"
+parent = "checkout: POST /orders"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.span]]
+service = "checkout"
+name = "POST /emails"
+kind = "CLIENT"
+parent = "checkout: checkout.notify"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "POST /emails"
+kind = "SERVER"
+parent = "checkout: POST /emails"
+status = "UNSET"
+attributes = { "http.response.status_code" = 201 }
+
+[[journey.span]]
+service = "mailer"
+name = "mailer.send"
+kind = "INTERNAL"
+parent = "mailer: POST /emails"
+status = "UNSET"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.metric]]
+service = "mailer"
+name = "shop.emails"
+attributes = { "shop.notification.kind" = "failed" }
+
+[[journey.log]]
+service = "mailer"
+body = "email sent"
+severity = "INFO"
+span = "mailer: mailer.send"
+attributes = { "shop.notification.kind" = "failed" }
+
+
+# Rejected before any payment: neither payments nor the mailer may appear in the trace.
 [[journey]]
 name = "invalid order"
 request = { quantity = 0, email = "customer@example.com", card = "4242424242424242" }
 expect_status = 400
-absent_services = ["payments"]
+absent_services = ["payments", "mailer"]
 
 [[journey.span]]
 service = "checkout"

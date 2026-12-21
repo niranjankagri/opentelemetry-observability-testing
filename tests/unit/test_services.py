@@ -26,11 +26,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 import run_alerts
 import run_stack
-from shop import checkout, defects, payments, recovery, shipping
+from shop import checkout, defects, mailer, payments, recovery, shipping
+from shop.mailer_client import MailerClient
 from shop.order_queue import OrderQueue
 from shop.order_store import OrderStore
 from shop.payment_store import PaymentStore
-from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals
+from shop.signals import OUTCOMES, PAYMENT_OUTCOMES, ShippingSignals, name_client_span
 from shop.telemetry import Telemetry
 from telemetrycheck.sensitive import has_card_number
 
@@ -101,9 +102,42 @@ class ListQueue(OrderQueue):
         return len(self.messages)
 
 
+class FakeMailer(MailerClient):
+    """The mailer without a server. Like the real one, it sends the email of an order once and then forgets the
+    address; `broken` makes every request fail as if the mailer were down."""
+
+    def __init__(self) -> None:
+        self.addresses: dict[str, str] = {}
+        self.sent: dict[str, str] = {}
+        self.requests: list[str] = []
+        self.broken = False
+
+    def remember(self, order_id: str, email: str) -> None:
+        if self.broken:
+            raise requests.ConnectionError
+        self.addresses[order_id] = email
+
+    def send(self, order_id: str, kind: str) -> bool:
+        self.requests.append(order_id)
+        if self.broken:
+            raise requests.ConnectionError
+        if order_id in self.sent:
+            return True
+        if order_id not in self.addresses:
+            return False
+        self.sent[order_id] = kind
+        del self.addresses[order_id]
+        return True
+
+
 @pytest.fixture
 def queue() -> ListQueue:
     return ListQueue()
+
+
+@pytest.fixture
+def fake_mailer() -> FakeMailer:
+    return FakeMailer()
 
 
 @pytest.fixture
@@ -117,12 +151,14 @@ def store(tmp_path: Path) -> OrderStore:
 
 
 @pytest.fixture
-def app(recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Flask]:
+def app(
+    recorder: Recorder, queue: ListQueue, store: OrderStore, fake_mailer: FakeMailer, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Flask]:
     # A payment can only be cancelled in the tests that say so
     cancel_with(monkeypatch, [requests.ConnectionError()])
-    app = checkout.create_app(recorder.telemetry, queue, store)
+    app = checkout.create_app(recorder.telemetry, queue, store, fake_mailer)
     yield app
-    for job in ("recovery", "cancellation", "relay"):
+    for job in ("recovery", "cancellation", "relay", "notifier"):
         app.extensions[job].stop()
     # The requests library is patched process-wide, so the next app needs a clean start
     RequestsInstrumentor().uninstrument()
@@ -277,7 +313,7 @@ def test_an_order_survives_a_queue_outage_and_a_restart(
 
     queue.broken = False
     RequestsInstrumentor().uninstrument()
-    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path))
+    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path), FakeMailer())
     restarted.extensions["relay"].stop()
     assert [message["order_id"] for message in queue.messages] == [response.get_json()["order_id"]]
     assert store.unsent() == 0
@@ -390,7 +426,7 @@ def interrupted(
     monkeypatch.setattr(recovery.requests, "get", get)
     monkeypatch.setattr(recovery, "FIRST_PAUSE", 0.01)
     store.save_open("o1", 1250, {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01"})
-    return checkout.create_app(recorder.telemetry, queue, store)
+    return checkout.create_app(recorder.telemetry, queue, store, FakeMailer())
 
 
 def recover(
@@ -428,6 +464,151 @@ def test_waiting_orders_still_count_when_the_queue_goes_down(monkeypatch: pytest
         reachable.setattr(queue.client, "xlen", lambda stream: 3)
         assert queue.waiting() == 3
     assert queue.waiting() == 3
+
+
+@pytest.mark.parametrize(
+    ("payment", "kind"),
+    [(200, "confirmed"), (402, "failed"), (503, "failed")],
+    ids=["paid", "declined", "outage"],
+)
+def test_every_finished_order_gets_one_email(
+    app: Flask, recorder: Recorder, fake_mailer: FakeMailer, monkeypatch: pytest.MonkeyPatch, payment: int, kind: str
+) -> None:
+    during_payment: list[dict[str, str]] = []
+
+    def post(*_: object, **__: object) -> requests.Response:
+        during_payment.append(dict(fake_mailer.addresses))
+        response = requests.Response()
+        response.status_code = payment
+        return response
+
+    monkeypatch.setattr(checkout.requests, "post", post)
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    app.extensions["notifier"].stop()
+
+    # The address was with the mailer before the card was charged, and it is gone once the email is sent
+    assert during_payment == [{order_id: ORDER["email"]}]
+    assert (fake_mailer.sent, fake_mailer.addresses) == ({order_id: kind}, {})
+    assert recorder.values("shop.emails.waiting") == [0]
+    spans = {span.name: span for span in recorder.spans.get_finished_spans()}
+    assert spans["checkout.notify"].parent.span_id == spans["POST /orders"].context.span_id
+    assert spans["checkout.notify"].attributes["shop.notification.kind"] == kind
+
+
+def test_an_unclear_payment_gets_its_email_only_after_the_cancellation(
+    app: Flask, store: OrderStore, fake_mailer: FakeMailer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The email says "you pay nothing", so it must wait until that is true."""
+    answer_with(monkeypatch, requests.ReadTimeout())
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    app.extensions["notifier"].stop()
+    # Payments has not confirmed the cancellation (the fixture lets every attempt fail)
+    assert (fake_mailer.sent, store.emails()) == ({}, {})
+
+    store.cancelled(order_id)
+    assert [kind for kind, _ in store.emails().values()] == ["failed"]
+
+
+def test_an_order_goes_on_when_the_mailer_is_down(
+    app: Flask, recorder: Recorder, store: OrderStore, fake_mailer: FakeMailer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refusing the order would cost more than a missing email. Without the address the email is given up, not
+    repeated."""
+    answer_with(monkeypatch, 200)
+    fake_mailer.broken = True
+    response = app.test_client().post("/orders", json=ORDER)
+    assert response.status_code == 201
+    fake_mailer.broken = False
+    app.extensions["notifier"].stop()
+
+    assert fake_mailer.sent == {} and store.emails() == {}
+    logs = [log.log_record for log in recorder.logs.get_finished_logs()]
+    warnings = [log.body for log in logs if log.severity_text == "WARN"]
+    assert warnings == ["address not handed to the mailer", "email not possible, the mailer has no address"]
+
+
+def test_an_email_waits_through_a_mailer_outage_and_a_restart(
+    app: Flask, recorder: Recorder, store: OrderStore, fake_mailer: FakeMailer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_with(monkeypatch, 200)
+    order_id = app.test_client().post("/orders", json=ORDER).get_json()["order_id"]
+    fake_mailer.broken = True
+    app.extensions["notifier"].stop()
+    # Still waiting, and the waiting email is reported for the alert
+    assert list(store.emails()) == [order_id]
+    assert recorder.values("shop.emails.waiting") == [1]
+    attempts = [span for span in recorder.spans.get_finished_spans() if span.name == "checkout.notify"]
+    assert attempts and {span.status.status_code.name for span in attempts} == {"ERROR"}
+
+    fake_mailer.broken = False
+    RequestsInstrumentor().uninstrument()
+    restarted = checkout.create_app(Recorder.create("checkout").telemetry, ListQueue(), store, fake_mailer)
+    restarted.extensions["notifier"].stop()
+    restarted.extensions["relay"].stop()
+    assert fake_mailer.sent == {order_id: "confirmed"} and store.emails() == {}
+
+
+def test_a_recovered_order_tells_the_customer(
+    recorder: Recorder, queue: ListQueue, store: OrderStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a crash the email is the only answer the customer gets. It continues the trace saved with the order."""
+    recover(recorder, queue, store, monkeypatch, [(200, "authorized")])
+    ((kind, trace),) = store.emails().values()
+    assert kind == "confirmed"
+    assert trace["traceparent"].split("-")[1] == "a" * 32
+
+
+def test_the_mailer_sends_the_email_of_an_order_once(tmp_path: Path) -> None:
+    recorder = Recorder.create("mailer")
+    client = mailer.create_app(recorder.telemetry, mailer.MailerStore(tmp_path / "mailer.db")).test_client()
+
+    assert client.post("/contacts", json={"order_id": "o1", "email": ORDER["email"]}).status_code == 201
+    answers = [client.post("/emails", json={"order_id": "o1", "kind": "confirmed"}).status_code for _ in range(3)]
+    unknown = client.post("/emails", json={"order_id": "o2", "kind": "failed"})
+
+    assert answers == [201, 200, 200]
+    assert unknown.status_code == 404
+    assert client.get("/emails").get_json() == {"o1": "confirmed"}
+    assert recorder.counter("shop.emails") == {"confirmed": 1, "failed": 0}
+    assert [log.log_record.body for log in recorder.logs.get_finished_logs()] == ["email sent"] + [
+        "email was already sent"
+    ] * 2
+    # The address is deleted once the email is out, and it never reached the telemetry
+    assert ORDER["email"].encode() not in (tmp_path / "mailer.db").read_bytes()
+    exported = [span.to_json() for span in recorder.spans.get_finished_spans()]
+    exported += [log.to_json() for log in recorder.logs.get_finished_logs()]
+    assert not any(ORDER["email"] in text for text in exported)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, {"order_id": "o1"}, {"order_id": "o1", "email": "nobody"}, {"order_id": 1, "email": "a@example.com"}],
+)
+def test_the_mailer_refuses_an_incomplete_address(tmp_path: Path, body: object) -> None:
+    client = mailer.create_app(Recorder.create("mailer").telemetry, mailer.MailerStore(tmp_path / "m.db")).test_client()
+    assert client.post("/contacts", json=body).status_code == 400
+
+
+def test_the_mailer_refuses_an_unknown_kind_of_email(tmp_path: Path) -> None:
+    client = mailer.create_app(Recorder.create("mailer").telemetry, mailer.MailerStore(tmp_path / "m.db")).test_client()
+    assert client.post("/emails", json={"order_id": "o1", "kind": "newsletter"}).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("http://payments:8080/payments", "POST /payments"),
+        (f"http://payments:8080/payments/{'0f' * 16}", "POST /payments/{order_id}"),
+        ("http://mailer:8080/emails?debug=1", "POST /emails"),
+    ],
+)
+def test_outgoing_calls_are_named_after_their_url_template(url: str, name: str) -> None:
+    """Two calls named "POST" could not be told apart in a trace, and an order id in a name makes every trace unique."""
+    recorder = Recorder.create("checkout")
+    with recorder.telemetry.tracers.get_tracer("test").start_as_current_span("POST") as span:
+        name_client_span(span, requests.Request("POST", url).prepare())
+    (finished,) = recorder.spans.get_finished_spans()
+    assert (finished.name, finished.attributes["url.template"]) == (name, name.split(" ")[1])
 
 
 def test_health_checks_leave_no_telemetry(app: Flask, recorder: Recorder) -> None:
@@ -508,7 +689,7 @@ def test_a_cancellation_is_repeated_also_after_a_restart(
 
     cancelled = cancel_with(monkeypatch, [200])
     RequestsInstrumentor().uninstrument()
-    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path))
+    restarted = checkout.create_app(Recorder.create("checkout").telemetry, queue, OrderStore(store.path), FakeMailer())
     restarted.extensions["cancellation"].stop()
     assert (cancelled, store.cancellations()) == ([order_id], {})
 

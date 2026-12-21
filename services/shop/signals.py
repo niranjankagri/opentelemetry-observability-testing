@@ -7,6 +7,7 @@ defects.py override single methods, so the business code is identical in every v
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,17 +15,33 @@ from dataclasses import dataclass
 from opentelemetry import propagate
 from opentelemetry.metrics import CallbackOptions, Observation
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
+from requests import PreparedRequest
 
 from shop.telemetry import Telemetry
 
 ORDER_ID = "shop.order.id"
 ORDER_OUTCOME = "shop.order.outcome"
 PAYMENT_OUTCOME = "shop.payment.outcome"
+NOTIFICATION_KIND = "shop.notification.kind"
 # The messaging conventions of OpenTelemetry
 QUEUE = {"messaging.system": "valkey", "messaging.destination.name": "paid-orders"}
 # How an order and a payment can end
 OUTCOMES = ("paid", "declined", "rejected", "payment_timeout", "payment_unavailable")
 PAYMENT_OUTCOMES = ("authorized", "declined", "unavailable")
+# The one email of an order: "confirmed" when it is paid, "failed" when it is not and costs nothing
+EMAIL_KINDS = ("confirmed", "failed")
+# An order id in a URL path
+_ORDER_ID_IN_PATH = re.compile(r"/[0-9a-f]{32}(?=/|$)")
+
+
+def name_client_span(span: Span, sent: PreparedRequest) -> None:
+    """Names an outgoing call "{method} {url.template}", as the HTTP conventions recommend when the template is known.
+    The library names it after the method alone, and two calls named "POST" cannot be told apart in a trace.
+    """
+    path = (sent.path_url or "/").split("?")[0]
+    template = _ORDER_ID_IN_PATH.sub("/{order_id}", path)
+    span.update_name(f"{sent.method} {template}")
+    span.set_attribute("url.template", template)
 
 
 @dataclass(frozen=True)
@@ -105,6 +122,21 @@ class CheckoutSignals:
     def cancelled(self, order_id: str) -> None:
         self.logger.info("payment cancelled", extra={ORDER_ID: order_id})
 
+    def contact_failed(self, order_id: str) -> None:
+        """The order goes on: the customer still gets the answer to the request, only no email afterwards."""
+        self.logger.warning("address not handed to the mailer", extra={ORDER_ID: order_id})
+
+    @contextmanager
+    def notifying(self, order_id: str, kind: str, trace: dict[str, str]) -> Iterator[Span]:
+        """The span around one request for the email of an order, in the trace that was saved with it."""
+        with self.tracer.start_as_current_span(
+            "checkout.notify", propagate.extract(trace), attributes={ORDER_ID: order_id, NOTIFICATION_KIND: kind}
+        ) as span:
+            yield span
+
+    def undeliverable(self, order_id: str) -> None:
+        self.logger.warning("email not possible, the mailer has no address", extra={ORDER_ID: order_id})
+
     @contextmanager
     def sending(self, message: dict[str, str]) -> Iterator[dict[str, str]]:
         """The span around one attempt to send a message of the outbox. It continues the trace that was saved with the
@@ -128,6 +160,9 @@ class CheckoutSignals:
 
     def watch_cancellations(self, waiting: Callable[[], int]) -> None:
         self.watch("shop.cancellations.waiting", "Failed orders whose payment is not cancelled yet", waiting)
+
+    def watch_emails(self, waiting: Callable[[], int]) -> None:
+        self.watch("shop.emails.waiting", "Finished orders whose customer has no email yet", waiting)
 
     def watch(self, name: str, description: str, value: Callable[[], int]) -> None:
         """A number that is read at every export."""
@@ -185,6 +220,32 @@ class PaymentSignals:
     def refunded(self, order_id: str) -> None:
         self.refunds.add(1)
         self.logger.info("payment refunded", extra={ORDER_ID: order_id})
+
+
+class MailerSignals:
+    """Spans, metrics and logs of the mailer service. The address is never part of them."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        self.tracer = telemetry.tracers.get_tracer("shop.mailer")
+        meter = telemetry.meters.get_meter("shop.mailer")
+        self.emails = meter.create_counter("shop.emails", unit="{email}", description="Emails sent, by kind")
+        for kind in EMAIL_KINDS:
+            self.emails.add(0, {NOTIFICATION_KIND: kind})
+        self.logger = telemetry.logger()
+
+    @contextmanager
+    def sending(self, order_id: str, kind: str) -> Iterator[Span]:
+        with self.tracer.start_as_current_span(
+            "mailer.send", attributes={ORDER_ID: order_id, NOTIFICATION_KIND: kind}
+        ) as span:
+            yield span
+
+    def sent(self, order_id: str, kind: str) -> None:
+        self.emails.add(1, {NOTIFICATION_KIND: kind})
+        self.logger.info("email sent", extra={ORDER_ID: order_id, NOTIFICATION_KIND: kind})
+
+    def repeated(self, order_id: str) -> None:
+        self.logger.info("email was already sent", extra={ORDER_ID: order_id})
 
 
 class ShippingSignals:

@@ -27,6 +27,7 @@ services:
       # In the container, so it survives a restart but not the end of the run
       ORDER_STORE_PATH: /tmp/orders.db
       PAYMENTS_URL: http://payments:8080
+      MAILER_URL: http://mailer:8080
       PAYMENTS_TIMEOUT_SECONDS: ${PAYMENTS_TIMEOUT_SECONDS:-1}
       TELEMETRY_DEFECT: ${TELEMETRY_DEFECT:-}
     ports: ["127.0.0.1::8080"]
@@ -39,6 +40,15 @@ services:
       PAYMENT_STORE_PATH: /tmp/payments.db
       SLOW_PAYMENT_SECONDS: ${SLOW_PAYMENT_SECONDS:-3}
       OTEL_PROPAGATORS: ${PAYMENTS_PROPAGATORS:-tracecontext,baggage}
+
+  # The only service that holds the customer's address, and only until the email of the order is sent
+  mailer:
+    <<: *service
+    command: ["gunicorn", "shop.mailer:create_app()"]
+    environment:
+      <<: *telemetry
+      MAILER_STORE_PATH: /tmp/mailer.db
+    ports: ["127.0.0.1::8080"]
 
   # No port and no health check: from outside nobody can see whether it works
   shipping:

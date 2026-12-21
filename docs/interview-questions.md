@@ -183,3 +183,22 @@ not forget that in a restart: then it would confirm a cancellation and refund no
 
 Freeze the other service instead of stopping it. Connections are still accepted, so the repeated requests pile up and all
 arrive when it goes on. My test counts several cancellations and exactly one refund.
+
+### 35. The customer lost the connection during a crash. How do they find out what happened?
+
+From one email. The restarted checkout finds the result, and the email "confirmed" or "failed, you pay nothing" waits in
+the same transaction as that result. A background job sends it until the mailer takes it, and the mailer sends the email
+of an order once, so asking twice is harmless. My crash test kills the checkout mid-payment and counts one email.
+
+### 36. Where do you keep the customer's email address for that?
+
+Not in the checkout. It goes to the mailer at the start of the order, and the checkout keeps the order id. The mailer
+deletes it once the email is out, with `secure_delete`, because a plain SQLite `DELETE` left it readable in the file. A
+unit test reads the raw file bytes; that is how I found it.
+
+### 37. Your own gate refused your new attribute. What did you do?
+
+It was `shop.email.kind`, holding only "confirmed" or "failed", and `*email*` is a forbidden key. I renamed it instead
+of adding an exception: an exception would let the next attribute with an address in it through too. A gate is only
+worth something if its owner follows it.
+

@@ -8,6 +8,7 @@ alertmanager-down  Alertmanager has stopped: no alert can report that, only the 
 backlog            shipping has stopped, a paid order waits, and shipping comes back: the alert and its end
 queue-down         the same with the queue; the checkout is restarted too, and the message is sent a second time
 payments-frozen    payments stops answering during a payment: the order fails, and the refund has to wait
+mailer-frozen      the mailer stops answering during a payment: the order is paid, and the email has to wait
 
 Writes reports/delivery/<variant>/delivery.json. tests/stack/test_delivery.py holds the expected messages.
 """
@@ -32,8 +33,11 @@ VARIANTS = (HEALTHY, WRONG_ROUTE, DOWN)
 BACKLOG, QUEUE_DOWN = "backlog", "queue-down"
 # The service that stops in each incident
 INCIDENTS = {BACKLOG: "shipping", QUEUE_DOWN: "queue"}
-FROZEN = "payments-frozen"
-# Enough time to freeze the payment while it is running. The checkout gives up after ten seconds
+FROZEN, MAILER_FROZEN = "payments-frozen", "mailer-frozen"
+# The service that freezes in the middle of a slow payment, and the alert that must say so
+FREEZES = {FROZEN: ("payments", "RefundOverdue"), MAILER_FROZEN: ("mailer", "EmailsWaiting")}
+# Enough time to freeze a service while the payment is running. The checkout gives up after ten seconds, so the payment
+# succeeds unless payments itself is frozen
 SLOW = {"SLOW_PAYMENT_SECONDS": "8", "PAYMENTS_TIMEOUT_SECONDS": "10"}
 # Two heartbeats take at most 40 s: each comes after 15 s, at the next multiple of the 5 s interval
 SILENCE_SECONDS = 45
@@ -114,25 +118,33 @@ def run_incident(variant: str, contract: Contract) -> str:
     return describe(variant, started, result["messages"])
 
 
-def run_frozen(contract: Contract) -> str:
-    """The container is frozen, so it neither answers nor forgets. Several cancellations pile up until it goes on."""
+def run_frozen(variant: str, contract: Contract) -> str:
+    """The container is frozen, so it neither answers nor forgets. The requests of the checkout pile up until it goes
+    on.
+
+    The order is saved as open only after the address went to the mailer, so freezing then never stops the hand-over.
+    """
     started = time.monotonic()
+    service, alert = FREEZES[variant]
     slow = next(journey for journey in contract.journeys if journey.name == "payment timeout")
-    config = {"ALERTMANAGER_CONFIG": write_config(FROZEN)}
-    with Stack(f"delivery/{FROZEN}", config | SLOW, profile="delivery") as stack, ThreadPoolExecutor(1) as customer:
+    config = {"ALERTMANAGER_CONFIG": write_config(variant)}
+    with Stack(f"delivery/{variant}", config | SLOW, profile="delivery") as stack, ThreadPoolExecutor(1) as customer:
         receiver = stack.url("notifications", 8080)
         call = customer.submit(run_journey, stack.url("checkout", 8080), slow)
         wait_for_status(stack, {"open"})
-        stack.compose("pause", "payments")
+        stack.compose("pause", service)
         order = call.result()
-        wait_for_ticket(receiver, "RefundOverdue", "firing")
-        stack.compose("unpause", "payments")
-        wait_for_ticket(receiver, "RefundOverdue", "resolved")
+        wait_for_ticket(receiver, alert, "firing")
+        # While payments is frozen, the email of the failed order must still wait: it promises that nothing is charged
+        during = get_json(stack.url("mailer", 8080) + "/emails") if service != "mailer" else None
+        stack.compose("unpause", service)
+        wait_for_ticket(receiver, alert, "resolved")
+        emails = get_json(stack.url("mailer", 8080) + "/emails")
         stack.stop_services()
         stack.compose("stop", "--timeout", "20", "collector")
-        result = {"order": asdict(order), "messages": messages(receiver)}
+        result = {"order": asdict(order), "emails_during": during, "emails": emails, "messages": messages(receiver)}
         (stack.out / "delivery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    return describe(FROZEN, started, result["messages"])
+    return describe(variant, started, result["messages"])
 
 
 def send_again(stack: Stack) -> None:
@@ -172,10 +184,10 @@ def run_variant(variant: str, contract: Contract) -> str:
 def main() -> int:
     contract = Contract.load(ROOT / "contracts/checkout.toml")
     build_services()
-    with ThreadPoolExecutor(max_workers=len(VARIANTS) + len(INCIDENTS) + 1) as pool:
+    with ThreadPoolExecutor(max_workers=len(VARIANTS) + len(INCIDENTS) + len(FREEZES)) as pool:
         runs = [pool.submit(run_variant, name, contract) for name in VARIANTS]
         runs += [pool.submit(run_incident, name, contract) for name in INCIDENTS]
-        runs.append(pool.submit(run_frozen, contract))
+        runs += [pool.submit(run_frozen, name, contract) for name in FREEZES]
         for done in runs:
             print(done.result(), flush=True)
     return 0
