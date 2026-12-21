@@ -11,8 +11,9 @@ pipeline fails.
 
 *The "payment timeout" journey in Jaeger. The checkout gives up after one second, but the payments service goes on and
 authorizes the card two seconds later. The customer sees an error although the card is charged. No single service
-knows that; the trace does. The checkout therefore cancels the payment, and the contract checks the refund too. (Jaeger writes "Incomplete" because the first
-parent is the test's own span, which is not exported.)*
+knows that; the trace does. The checkout therefore cancels the payment, and the contract checks the refund too. Once
+payments has confirmed the cancellation, the customer gets one email through the mailer, which had the address from the
+first step. (Jaeger writes "Incomplete" because the first parent is the test's own span, which is not exported.)*
 
 ## What it proves
 
