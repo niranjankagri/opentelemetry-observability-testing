@@ -1,4 +1,4 @@
-"""The two services in one process, with in-memory exporters: fast feedback before any container starts."""
+"""The services in one process, with in-memory exporters: fast feedback before any container starts."""
 
 from __future__ import annotations
 

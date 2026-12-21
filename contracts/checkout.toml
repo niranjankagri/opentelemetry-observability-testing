@@ -74,7 +74,7 @@ unit = "{email}"
 attributes = ["shop.notification.kind"]
 
 
-# Everything works: one trace through all three services and the queue, nothing marked as an error.
+# Everything works: one trace through all four services and the queue, nothing marked as an error.
 [[journey]]
 name = "paid order"
 strict = true

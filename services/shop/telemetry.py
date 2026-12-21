@@ -1,7 +1,7 @@
 """Sets up the three OpenTelemetry signals for one service.
 
 Providers are created per service object and passed on explicitly, not registered as process-wide globals. That lets
-a unit test run both services in one process, each with its own in-memory exporters.
+a unit test run several services in one process, each with its own in-memory exporters.
 """
 
 from __future__ import annotations
